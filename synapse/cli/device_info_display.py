@@ -34,16 +34,7 @@ def format_node_health(node_status):
         else "latency –"
     )
     dropped = health.get("dropped_messages", 0)
-    missing = (
-        str(health.get("missing_input_messages", 0))
-        if health.get("detects_input_gaps", False)
-        else "–"
-    )
-    age = health.get("seconds_since_last_data", 0)
-    return (
-        f"{mark}  in {rate_in}  out {rate_out}  {latency}  "
-        f"dropped {dropped}  missing input {missing}  last data {age:.0f} s ago"
-    )
+    return f"{mark}  in {rate_in}  out {rate_out}  {latency} (last 30 s)  dropped {dropped}"
 
 
 def visualize_configuration(info_dict, status):
