@@ -6,6 +6,11 @@ from typing import Optional
 
 from rich.console import Console
 
+# Devices run ONNX Runtime 1.16.3, which executes up to opset 19. 17 is the lowest opset with
+# Trilu (causal masks in transformer decoders) and LayerNormalization, so transformer models
+# such as Whisper export; opset 13 rejected aten::triu outright.
+ONNX_OPSET = 17
+
 
 def convert_pt_to_onnx(
     pt_path: str,
@@ -92,7 +97,7 @@ def convert_pt_to_onnx(
             dummy_input,
             output_path,
             export_params=True,
-            opset_version=13,
+            opset_version=ONNX_OPSET,
             do_constant_folding=True,
             input_names=["input"],
             output_names=["output"],
