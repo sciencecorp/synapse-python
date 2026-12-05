@@ -52,6 +52,8 @@ def setup_device_uri(args):
 def main():
     logging.basicConfig(
         level=logging.INFO,
+        # RichHandler prints the level and time itself; the default format would repeat them.
+        format="%(message)s",
         handlers=[RichHandler(show_path=False)],
     )
     parser = argparse.ArgumentParser(

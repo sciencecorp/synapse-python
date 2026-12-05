@@ -2,7 +2,12 @@ from rich.console import Console
 from rich.tree import Tree
 from google.protobuf.json_format import MessageToDict
 from synapse.client.device import Device
-from synapse.utils.version import decode_firmware_version, decode_synapse_version
+from synapse import _api_version
+from synapse.utils.version import (
+    decode_firmware_version,
+    decode_synapse_version,
+    device_synapse_api_outdated,
+)
 
 
 def format_bits_per_second(rate):
@@ -201,8 +206,17 @@ class DeviceInfoDisplay:
             if synapse_version_raw is not None
             else "Unknown"
         )
+        outdated = synapse_version_raw is not None and device_synapse_api_outdated(
+            int(synapse_version_raw)
+        )
         self.console.print(
-            f"Synapse Version: {synapse_version_str}",
+            f"Synapse Version: {synapse_version_str}"
+            + (
+                f"  [yellow]⚠ out of date (this client: {_api_version.SYNAPSE_API_VERSION}); "
+                "update the device firmware[/yellow]"
+                if outdated
+                else ""
+            ),
             highlight=False,
         )
         firmware_version_raw = info_dict.get("firmware_version")
