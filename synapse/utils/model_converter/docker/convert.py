@@ -22,6 +22,7 @@ import tempfile
 # ONNX helpers
 # ---------------------------------------------------------------------------
 
+
 def get_input_shapes(onnx_path):
     import onnx
 
@@ -49,6 +50,7 @@ def has_dynamic_shapes(onnx_path):
 # ---------------------------------------------------------------------------
 # Tool finders
 # ---------------------------------------------------------------------------
+
 
 def find_tool(snpe_root, name):
     """Find a tool in the SDK bin directory."""
@@ -80,7 +82,10 @@ def native_env(snpe_root):
 # Step 1: ONNX → DLC (qairt-converter)
 # ---------------------------------------------------------------------------
 
-def convert_to_dlc(input_path, output_path, snpe_root, input_shape=None, input_name=None):
+
+def convert_to_dlc(
+    input_path, output_path, snpe_root, input_shape=None, input_name=None
+):
     """Convert ONNX model to DLC using qairt-converter."""
     if has_dynamic_shapes(input_path):
         if input_shape is None:
@@ -106,8 +111,10 @@ def convert_to_dlc(input_path, output_path, snpe_root, input_shape=None, input_n
         cmd = [
             sys.executable,
             converter,
-            "-i", input_path,
-            "-o", output_path,
+            "-i",
+            input_path,
+            "-o",
+            output_path,
         ]
         if input_shape is not None:
             shape_str = ",".join(str(d) for d in input_shape)
@@ -115,22 +122,27 @@ def convert_to_dlc(input_path, output_path, snpe_root, input_shape=None, input_n
     else:
         converter = find_tool(snpe_root, "snpe-onnx-to-dlc")
         if converter is None:
-            print("ERROR: No converter found (tried qairt-converter, snpe-onnx-to-dlc)",
-                  file=sys.stderr)
+            print(
+                "ERROR: No converter found (tried qairt-converter, snpe-onnx-to-dlc)",
+                file=sys.stderr,
+            )
             return False
         cmd = [
             sys.executable,
             converter,
-            "--input_network", input_path,
-            "--output_path", output_path,
+            "--input_network",
+            input_path,
+            "--output_path",
+            output_path,
         ]
         if input_shape is not None:
             shape_str = ",".join(str(d) for d in input_shape)
             cmd.extend(["-d", input_name, shape_str])
 
     print(f"Converting ONNX to DLC: {' '.join(cmd)}")
-    result = subprocess.run(cmd, env=python_env(snpe_root),
-                            capture_output=True, text=True, timeout=300)
+    result = subprocess.run(
+        cmd, env=python_env(snpe_root), capture_output=True, text=True, timeout=300
+    )
 
     if result.returncode != 0:
         print("ERROR: DLC conversion failed:", file=sys.stderr)
@@ -152,8 +164,11 @@ def convert_to_dlc(input_path, output_path, snpe_root, input_shape=None, input_n
 # Step 2: Quantize DLC (qairt-quantizer)
 # ---------------------------------------------------------------------------
 
-def quantize_dlc(dlc_path, input_list, snpe_root, output_path=None):
-    """Quantize a DLC model to INT8 using representative input data."""
+
+def quantize_dlc(
+    dlc_path, input_list, snpe_root, output_path=None, act_bitwidth=8, per_channel=False
+):
+    """Quantize a DLC model (INT8 weights, act_bitwidth activations) using representative input data."""
     # Try qairt-quantizer first, fall back to snpe-dlc-quant
     quantizer = find_tool(snpe_root, "qairt-quantizer")
     if quantizer:
@@ -162,8 +177,10 @@ def quantize_dlc(dlc_path, input_list, snpe_root, output_path=None):
         quantizer = find_tool(snpe_root, "snpe-dlc-quant")
         is_python = False
     if quantizer is None:
-        print("ERROR: No quantizer found (tried qairt-quantizer, snpe-dlc-quant)",
-              file=sys.stderr)
+        print(
+            "ERROR: No quantizer found (tried qairt-quantizer, snpe-dlc-quant)",
+            file=sys.stderr,
+        )
         return False
 
     if output_path is None:
@@ -171,13 +188,34 @@ def quantize_dlc(dlc_path, input_list, snpe_root, output_path=None):
         output_path = f"{base}_quantized{ext}"
 
     if is_python:
-        cmd = [sys.executable, quantizer, "-i", dlc_path, "-l", input_list,
-               "-o", output_path]
+        cmd = [
+            sys.executable,
+            quantizer,
+            "-i",
+            dlc_path,
+            "-l",
+            input_list,
+            "-o",
+            output_path,
+            "--act_bitwidth",
+            str(act_bitwidth),
+        ]
         env = python_env(snpe_root)
     else:
-        cmd = [quantizer, "--input_dlc", dlc_path, "--input_list", input_list,
-               "--output_dlc", output_path]
+        cmd = [
+            quantizer,
+            "--input_dlc",
+            dlc_path,
+            "--input_list",
+            input_list,
+            "--output_dlc",
+            output_path,
+            "--act_bitwidth",
+            str(act_bitwidth),
+        ]
         env = native_env(snpe_root)
+    if per_channel:
+        cmd += ["--use_per_channel_quantization", "--use_per_row_quantization"]
 
     # The quantizer resolves raw file paths relative to cwd. Create a temp
     # working directory with symlinks so the data mount can stay read-only.
@@ -189,8 +227,9 @@ def quantize_dlc(dlc_path, input_list, snpe_root, output_path=None):
         os.symlink(src, dst)
 
     print(f"Quantizing model: {' '.join(cmd)}")
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True,
-                            timeout=600, cwd=work_dir)
+    result = subprocess.run(
+        cmd, env=env, capture_output=True, text=True, timeout=600, cwd=work_dir
+    )
 
     shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -216,15 +255,14 @@ def quantize_dlc(dlc_path, input_list, snpe_root, output_path=None):
 # CLI
 # ---------------------------------------------------------------------------
 
+
 def main():
     parser = argparse.ArgumentParser(
         description="Convert ONNX model to quantized DLC for Qualcomm HTP inference"
     )
     parser.add_argument("--input", required=True, help="Path to input ONNX model")
     parser.add_argument("--output", required=True, help="Path for output file")
-    parser.add_argument(
-        "--snpe-root", required=True, help="Path to QAIRT SDK root"
-    )
+    parser.add_argument("--snpe-root", required=True, help="Path to QAIRT SDK root")
     parser.add_argument(
         "--input-shape", default=None, help="Input shape (comma-separated, e.g. 1,1920)"
     )
@@ -234,6 +272,18 @@ def main():
     )
     parser.add_argument(
         "--input-list", default=None, help="Input list file for quantization"
+    )
+    parser.add_argument(
+        "--act-bitwidth",
+        type=int,
+        choices=(8, 16),
+        default=8,
+        help="Activation bit width when quantizing (weights stay 8-bit)",
+    )
+    parser.add_argument(
+        "--per-channel",
+        action="store_true",
+        help="Quantize weights per output channel / row instead of per tensor",
     )
     args = parser.parse_args()
 
@@ -246,8 +296,11 @@ def main():
 
     # Step 1: Convert ONNX → DLC
     success = convert_to_dlc(
-        args.input, dlc_path, args.snpe_root,
-        input_shape=input_shape, input_name=args.input_name,
+        args.input,
+        dlc_path,
+        args.snpe_root,
+        input_shape=input_shape,
+        input_name=args.input_name,
     )
 
     # Step 2: Quantize (required for DSP inference)
@@ -255,7 +308,13 @@ def main():
         if not args.input_list:
             print("ERROR: --quantize requires --input-list", file=sys.stderr)
             sys.exit(1)
-        success = quantize_dlc(dlc_path, args.input_list, args.snpe_root)
+        success = quantize_dlc(
+            dlc_path,
+            args.input_list,
+            args.snpe_root,
+            act_bitwidth=args.act_bitwidth,
+            per_channel=args.per_channel,
+        )
 
     sys.exit(0 if success else 1)
 
