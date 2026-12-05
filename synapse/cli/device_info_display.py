@@ -5,12 +5,12 @@ from synapse.client.device import Device
 from synapse.utils.version import decode_firmware_version, decode_synapse_version
 
 
-def format_bytes_per_second(rate):
-    for unit in ("B/s", "KB/s", "MB/s"):
+def format_bits_per_second(rate):
+    for unit in ("bps", "kbps", "Mbps"):
         if rate < 1000:
             return f"{rate:.1f} {unit}"
         rate /= 1000
-    return f"{rate:.1f} GB/s"
+    return f"{rate:.1f} Gbps"
 
 
 def format_node_health(node_status):
@@ -24,8 +24,8 @@ def format_node_health(node_status):
         if health.get("operational", False)
         else "[red]● dead[/red]"
     )
-    rate_in = format_bytes_per_second(health.get("in_bytes_per_second", 0))
-    rate_out = format_bytes_per_second(health.get("out_bytes_per_second", 0))
+    rate_in = format_bits_per_second(health.get("in_bits_per_second", 0))
+    rate_out = format_bits_per_second(health.get("out_bits_per_second", 0))
     mean_ms = health.get("latency_mean_us", 0) / 1000
     latency = (
         f"latency {mean_ms:.2f} ms (p99 {health.get('latency_p99_us', 0) / 1000:.2f}, "
