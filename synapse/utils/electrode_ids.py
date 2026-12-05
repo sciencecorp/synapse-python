@@ -82,18 +82,21 @@ def build_channel_to_electrode_map(device_info) -> Dict[int, int]:
         return mapping
 
     peripherals_by_id = {
-        peripheral.peripheral_id: peripheral
-        for peripheral in device_info.peripherals
+        peripheral.peripheral_id: peripheral for peripheral in device_info.peripherals
     }
 
     for node in device_info.configuration.nodes:
         if node.type != NodeType.kBroadbandSource:
             continue
         peripheral = peripherals_by_id.get(node.broadband_source.peripheral_id)
-        if peripheral is not None and (
-            peripheral.name,
-            peripheral.vendor,
-        ) in _PLACEHOLDER_ELECTRODE_PERIPHERALS:
+        if (
+            peripheral is not None
+            and (
+                peripheral.name,
+                peripheral.vendor,
+            )
+            in _PLACEHOLDER_ELECTRODE_PERIPHERALS
+        ):
             continue
         for channel in node.broadband_source.signal.electrode.channels:
             mapping[channel.id] = channel.electrode_id
@@ -109,7 +112,8 @@ def derive_electrode_row_ids(
     The frame describes its own layout in `channel_ranges`: each range gives a
     ChannelType, a count, and — when the peripheral populates it — the logical
     channel ids in frame order. Ranges that omit channel_ids are contiguous,
-    with ids running in frame order.
+    with ids running in frame order; that is the device's compact form for
+    ids 0..N-1, as authoritative as an explicit list.
 
     Returns None for an empty frame. Otherwise the result always has one entry
     per frame_data entry, degrading through the ID_SOURCE_* levels (and
@@ -122,7 +126,6 @@ def derive_electrode_row_ids(
     channel_ids = [0] * num_rows
     types = [ChannelType.ELECTRODE] * num_rows
     warnings: List[str] = []
-    has_explicit_ids = False
     used_ranges = False
 
     ranges = list(frame.channel_ranges)
@@ -141,7 +144,6 @@ def derive_electrode_row_ids(
                 for i in range(channel_range.count):
                     if i < len(explicit):
                         channel_ids[row] = explicit[i]
-                        has_explicit_ids = True
                     else:
                         # Contiguous range: ids run in frame order from where
                         # the previous range left off.
@@ -159,11 +161,6 @@ def derive_electrode_row_ids(
     if not used_ranges:
         channel_ids = list(range(num_rows))
         types = [ChannelType.ELECTRODE] * num_rows
-    elif not has_explicit_ids:
-        warnings.append(
-            "BroadbandFrame.channel_ranges omit channel_ids; channel identity falls "
-            "back to positional ordering within each range."
-        )
 
     # Resolve logical channel ids to physical electrode ids, but only when
     # *every* electrode row resolves: a partial map would mix the two id spaces
@@ -197,7 +194,7 @@ def derive_electrode_row_ids(
 
     if use_map:
         source = ID_SOURCE_ELECTRODE_MAP
-    elif has_explicit_ids:
+    elif used_ranges:
         source = ID_SOURCE_CHANNEL_RANGES
     else:
         source = ID_SOURCE_POSITIONAL

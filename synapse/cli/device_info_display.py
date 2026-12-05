@@ -2,18 +2,68 @@ from rich.console import Console
 from rich.tree import Tree
 from google.protobuf.json_format import MessageToDict
 from synapse.client.device import Device
-from synapse.utils.version import decode_firmware_version, decode_synapse_version
+from synapse import _api_version
+from synapse.utils.version import (
+    decode_firmware_version,
+    decode_synapse_version,
+    device_synapse_api_outdated,
+)
+
+
+def format_bits_per_second(rate):
+    for unit in ("bps", "kbps", "Mbps"):
+        if rate < 1000:
+            return f"{rate:.1f} {unit}"
+        rate /= 1000
+    return f"{rate:.1f} Gbps"
+
+
+def format_node_health(node_status):
+    """(headline, detail lines) for node health, or None when the device doesn't report it (older firmware)."""
+    # MessageToDict drops false/0 fields, so a present-but-empty health means "dead, no traffic".
+    health = node_status.get("health")
+    if health is None:
+        return None
+    mark = (
+        "[green]● alive[/green]"
+        if health.get("operational", False)
+        else "[red]● dead[/red]"
+    )
+    rate_in = format_bits_per_second(health.get("in_bits_per_second", 0))
+    rate_out = format_bits_per_second(health.get("out_bits_per_second", 0))
+    mean_ms = health.get("latency_mean_us", 0) / 1000
+    latency = (
+        f"{mean_ms:.2f} ms mean · {health.get('latency_p99_us', 0) / 1000:.2f} ms p99 · "
+        f"{health.get('latency_max_us', 0) / 1000:.2f} ms max [dim](last 30 s)[/dim]"
+        if mean_ms
+        else "–"
+    )
+    dropped = health.get("dropped_messages", 0)
+    dropped_str = f"[yellow]{dropped}[/yellow]" if dropped else "0"
+    return mark, [
+        f"In:       {rate_in}",
+        f"Out:      {rate_out}",
+        f"Latency:  {latency}",
+        f"Dropped:  {dropped_str}",
+    ]
 
 
 def visualize_configuration(info_dict, status):
     nodes_status = status.get("signal_chain", {}).get("nodes", {})
+    status_by_id = {n.get("id", 0): n for n in nodes_status}
     config = info_dict.get("configuration", {})
     if config:
         tree = Tree("Configuration")
         for index, node in enumerate(config.get("nodes", [])):
-            node_type = node.get("type", "").replace("k", "")
+            node_type = node.get("type", "").removeprefix("k")
             node_tree = tree.add(f"{node_type}")
             node_tree.add(f"ID: {node.get('id', 'Unknown')}")
+            health = format_node_health(status_by_id.get(node.get("id", 0), {}))
+            if health:
+                mark, lines = health
+                health_tree = node_tree.add(f"Health: {mark}")
+                for line in lines:
+                    health_tree.add(line)
             if node_type == "Application":
                 app = node.get("application", {})
                 name = app.get("name", "Unknown")
@@ -100,22 +150,26 @@ def visualize_peripherals(info_dict):
         tree.add("No peripherals found")
     return tree
 
+
 def visualize_storage_devices(status):
     tree = Tree("Storage Devices")
     storage_devices = status.get("storage", {}).get("storage_devices", [])
     if storage_devices:
         for storage_device in storage_devices:
-            storage_devices_tree = tree.add(
-                f"{storage_device.get('name', 'Unknown')}"
-            )
+            storage_devices_tree = tree.add(f"{storage_device.get('name', 'Unknown')}")
             total = float(storage_device.get("total_gb", 0))
             used = float(storage_device.get("used_gb", 0))
             used_percent = (used / total * 100) if total > 0 else 0
-            storage_devices_tree.add(f"ID: {storage_device.get('storage_device_id', 'Unknown')}")
-            storage_devices_tree.add(f"Storage: {used_percent:.1f}% used ({used:.1f}GB / {total:.1f}GB)")
+            storage_devices_tree.add(
+                f"ID: {storage_device.get('storage_device_id', 'Unknown')}"
+            )
+            storage_devices_tree.add(
+                f"Storage: {used_percent:.1f}% used ({used:.1f}GB / {total:.1f}GB)"
+            )
     else:
         tree.add("No storage devices found")
     return tree
+
 
 class DeviceInfoDisplay:
     """A class for displaying device information."""
@@ -152,8 +206,17 @@ class DeviceInfoDisplay:
             if synapse_version_raw is not None
             else "Unknown"
         )
+        outdated = synapse_version_raw is not None and device_synapse_api_outdated(
+            int(synapse_version_raw)
+        )
         self.console.print(
-            f"Synapse Version: {synapse_version_str}",
+            f"Synapse Version: {synapse_version_str}"
+            + (
+                f"  [yellow]⚠ out of date (this client: {_api_version.SYNAPSE_API_VERSION}); "
+                "update the device firmware[/yellow]"
+                if outdated
+                else ""
+            ),
             highlight=False,
         )
         firmware_version_raw = info_dict.get("firmware_version")

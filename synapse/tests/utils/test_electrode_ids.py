@@ -108,14 +108,14 @@ def test_rekeys_gpio_rows_and_preserves_the_row_count():
     assert rows.source == "electrode_map"
 
 
-def test_uses_contiguous_ids_when_a_range_omits_channel_ids():
-    """Pre-fix Nixel512 firmware sends a bare count."""
+def test_a_range_without_channel_ids_is_the_contiguous_form():
+    """Nixel512 omits channel_ids when they are 0..N-1 in frame order (the proto's compact form)."""
     frame = make_frame(3, [electrode_range(3)])
     rows = derive_electrode_row_ids(frame)
 
     assert rows.ids == [0, 1, 2]
-    assert rows.source == "positional"
-    assert any("omit channel_ids" in w for w in rows.warnings)
+    assert rows.source == "channel_ranges"
+    assert not any("channel_ids" in w for w in rows.warnings)
 
 
 def test_resolves_electrodes_for_a_contiguous_range_when_mapped():
