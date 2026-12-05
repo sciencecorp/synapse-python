@@ -18,6 +18,8 @@ def convert_to_dlc(
     quantize: bool = False,
     input_list: Optional[str] = None,
     console: Optional[Console] = None,
+    act_bitwidth: int = 8,
+    per_channel: bool = False,
 ) -> Optional[str]:
     """Convert a model for deployment to Synapse devices.
 
@@ -33,6 +35,8 @@ def convert_to_dlc(
         snpe_root: Path to the QAIRT SDK
         quantize: Whether to quantize the model to INT8
         input_list: Path to representative input list file (required if quantize=True)
+        act_bitwidth: Activation bit width when quantizing (8 or 16; weights stay 8-bit)
+        per_channel: Quantize weights per output channel / row instead of per tensor
         console: Rich console for output
 
     Returns:
@@ -60,20 +64,29 @@ def convert_to_dlc(
         quantize=quantize,
         input_list=input_list,
         console=console,
+        act_bitwidth=act_bitwidth,
+        per_channel=per_channel,
     )
 
     if ext == ".pt":
         if console:
-            console.print("[bold blue]Step 1/2:[/bold blue] Converting PyTorch to ONNX...")
+            console.print(
+                "[bold blue]Step 1/2:[/bold blue] Converting PyTorch to ONNX..."
+            )
 
         onnx_path = convert_pt_to_onnx(
-            model_path, output_path=None, input_shape=input_shape, console=console,
+            model_path,
+            output_path=None,
+            input_shape=input_shape,
+            console=console,
         )
         if onnx_path is None:
             return None
 
         if console:
-            console.print("[bold blue]Step 2/2:[/bold blue] Converting ONNX (Docker)...")
+            console.print(
+                "[bold blue]Step 2/2:[/bold blue] Converting ONNX (Docker)..."
+            )
 
         return convert_onnx_to_dlc(onnx_path, **kwargs)
 

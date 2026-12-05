@@ -71,7 +71,7 @@ def _build_image(console: Optional[Console] = None) -> bool:
         return False
 
     if console:
-        console.print(f"[green]Docker image built successfully[/green]")
+        console.print("[green]Docker image built successfully[/green]")
     return True
 
 
@@ -115,6 +115,8 @@ def convert_onnx_to_dlc(
     quantize: bool = False,
     input_list: Optional[str] = None,
     console: Optional[Console] = None,
+    act_bitwidth: int = 8,
+    per_channel: bool = False,
 ) -> Optional[str]:
     """Convert an ONNX model to DLC using Docker.
 
@@ -126,6 +128,8 @@ def convert_onnx_to_dlc(
         snpe_root: Path to the QAIRT SDK
         quantize: Whether to quantize the model to INT8
         input_list: Path to representative input list file for quantization
+        act_bitwidth: Activation bit width when quantizing (8 or 16)
+        per_channel: Quantize weights per output channel / row instead of per tensor
         console: Rich console for output
 
     Returns:
@@ -180,6 +184,9 @@ def convert_onnx_to_dlc(
         f"{snpe_root}:/snpe:ro",
         "-v",
         f"{output_dir}:/output",
+        # Run this package's convert.py, not the copy baked into a possibly older cached image
+        "-v",
+        f"{os.path.join(_find_model_converter_dir(), 'convert.py')}:/opt/model-converter/convert.py:ro",
     ]
 
     # Mount input data directory for quantization
@@ -189,15 +196,17 @@ def convert_onnx_to_dlc(
         input_list_filename = os.path.basename(input_list)
         cmd.extend(["-v", f"{input_list_dir}:/data:ro"])
 
-    cmd.extend([
-        DOCKER_IMAGE,
-        "--input",
-        f"/input/{onnx_filename}",
-        "--output",
-        f"/output/{output_filename}",
-        "--snpe-root",
-        "/snpe",
-    ])
+    cmd.extend(
+        [
+            DOCKER_IMAGE,
+            "--input",
+            f"/input/{onnx_filename}",
+            "--output",
+            f"/output/{output_filename}",
+            "--snpe-root",
+            "/snpe",
+        ]
+    )
 
     if input_shape is not None:
         shape_str = ",".join(str(d) for d in input_shape)
@@ -208,13 +217,20 @@ def convert_onnx_to_dlc(
 
     if quantize and input_list:
         cmd.extend(["--quantize", "--input-list", f"/data/{input_list_filename}"])
+        if act_bitwidth != 8:
+            cmd.extend(["--act-bitwidth", str(act_bitwidth)])
+        if per_channel:
+            cmd.append("--per-channel")
 
     if console:
         console.print("[dim]Running conversion in Docker container...[/dim]")
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=600,
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=600,
         )
     except subprocess.TimeoutExpired:
         if console:
