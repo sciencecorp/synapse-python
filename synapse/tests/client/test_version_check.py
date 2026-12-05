@@ -49,7 +49,7 @@ def test_info_response_is_checked_without_an_extra_call(caplog, monkeypatch):
         lambda self: pytest.fail("extra Info"),
     )
     i = version_check.VersionCheckInterceptor(None, "dev:647")
-    call = Done(SimpleNamespace(synapse_version=OLD))
+    call = Done(SimpleNamespace(name="mint-matcha", synapse_version=OLD))
     with caplog.at_level(logging.WARNING):
         assert (
             i.intercept_unary_unary(
@@ -58,7 +58,7 @@ def test_info_response_is_checked_without_an_extra_call(caplog, monkeypatch):
             is call
         )
     assert (
-        "older than this client" in caplog.text
+        'Device "mint-matcha" runs' in caplog.text
         and "update the device firmware" in caplog.text
     )
 

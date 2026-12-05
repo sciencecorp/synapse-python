@@ -30,14 +30,17 @@ def outdated_message(device: str, device_version: int) -> str:
     )
 
 
-def warn_if_outdated(uri: str, device_version: int) -> None:
+def warn_if_outdated(uri: str, info) -> None:
+    """`info` is the device's DeviceInfo; its name labels the warning (IP when unnamed)."""
+    device_version = info.synapse_version
     if not device_synapse_api_outdated(device_version):
         return
     with _warned_lock:
         if uri in _warned_uris:
             return
         _warned_uris.add(uri)
-    logger.warning(outdated_message(f"Device {uri.rsplit(':', 1)[0]}", device_version))
+    name = getattr(info, "name", "") or uri.rsplit(":", 1)[0]
+    logger.warning(outdated_message(f'Device "{name}"', device_version))
 
 
 class VersionCheckInterceptor(
@@ -64,7 +67,7 @@ class VersionCheckInterceptor(
 
         try:
             info = SynapseDeviceStub(self._channel).Info(Empty(), timeout=2.0)
-            warn_if_outdated(self._uri, info.synapse_version)
+            warn_if_outdated(self._uri, info)
         except Exception as e:  # never let the check break the real call
             logger.debug("Synapse API version check skipped: %s", e)
 
@@ -76,7 +79,7 @@ class VersionCheckInterceptor(
         if call_details.method == INFO_METHOD and self._claim_check():
             call = continuation(call_details, request)
             try:
-                warn_if_outdated(self._uri, call.result().synapse_version)
+                warn_if_outdated(self._uri, call.result())
             except Exception as e:
                 logger.debug("Synapse API version check skipped: %s", e)
             return call
