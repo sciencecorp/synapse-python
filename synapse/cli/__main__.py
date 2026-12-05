@@ -54,7 +54,7 @@ def main():
         level=logging.INFO,
         # RichHandler prints the level and time itself; the default format would repeat them.
         format="%(message)s",
-        handlers=[RichHandler(show_path=False)],
+        handlers=[RichHandler(show_path=False, show_time=False)],
     )
     parser = argparse.ArgumentParser(
         description="Synapse Device Manager",
