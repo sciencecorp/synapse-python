@@ -272,7 +272,9 @@ def deploy_model(args):
     device = Device(args.uri, getattr(args, "verbose", False))
     if _uses_sftp(device, console):
         if _deploy_over_sftp(args, deploy_path, model_name, remote_ext, console):
-            _report_deployed(console, model_name, remote_ext, quantize)
+            _report_deployed(
+                console, model_name, remote_ext, quantize, args.act_bitwidth
+            )
         return
 
     try:
@@ -308,21 +310,27 @@ def deploy_model(args):
 
         # Step 5: Upload the model file
         _upload_file(device, deploy_path, remote_path, console)
-        _report_deployed(console, model_name, remote_ext, quantize)
+        _report_deployed(console, model_name, remote_ext, quantize, args.act_bitwidth)
 
     finally:
         pass
 
 
 def _report_deployed(
-    console: Console, model_name: str, remote_ext: str, quantize: bool
+    console: Console,
+    model_name: str,
+    remote_ext: str,
+    quantize: bool,
+    act_bitwidth: int = 8,
 ):
     console.print()
     console.print("[bold green]Model deployed successfully![/bold green]")
     console.print()
     console.print(f"  Model deployed: [cyan]models/{model_name}{remote_ext}[/cyan]")
     if quantize:
-        console.print("  Runtime: [cyan]DSP (quantized INT8)[/cyan]")
+        console.print(
+            f"  Runtime: [cyan]DSP (INT8 weights, {act_bitwidth}-bit activations)[/cyan]"
+        )
     else:
         console.print("  Runtime: [cyan]CPU (float32, ONNX Runtime)[/cyan]")
         console.print()
