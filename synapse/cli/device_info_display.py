@@ -96,7 +96,8 @@ def visualize_configuration(info_dict, status):
                 if "signal" in source and "electrode" in source["signal"]:
                     channels = source["signal"]["electrode"].get("channels", [])
                     electrode_ids = [
-                        str(ch.get("electrode_id", 0))  # MessageToDict drops a zero id for ch in channels
+                        str(ch.get("electrode_id", 0))
+                        for ch in channels  # MessageToDict drops a zero id
                     ]
                     node_tree.add(
                         f"Electrodes ({len(channels)}): {', '.join(electrode_ids)}"
