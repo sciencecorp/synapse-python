@@ -25,13 +25,37 @@ def details(method):
 
 
 class Done:
-    """Stands in for the grpc call object a unary continuation returns."""
+    """Stands in for a finished grpc call: done callbacks run immediately, as grpc does."""
 
     def __init__(self, response):
         self.response = response
 
     def result(self):
         return self.response
+
+    def add_done_callback(self, fn):
+        fn(self)
+
+
+class Pending:
+    """A grpc call still in flight (Info.future()): result() would block."""
+
+    def __init__(self):
+        self.callbacks = []
+        self.response = None
+
+    def result(self):
+        if self.response is None:
+            pytest.fail("interceptor blocked on a pending call")
+        return self.response
+
+    def add_done_callback(self, fn):
+        self.callbacks.append(fn)
+
+    def finish(self, response):
+        self.response = response
+        for fn in self.callbacks:
+            fn(self)
 
 
 def test_encode_round_trips_and_compares():
@@ -61,6 +85,21 @@ def test_info_response_is_checked_without_an_extra_call(caplog, monkeypatch):
         'Device "mint-matcha" runs' in caplog.text
         and "update the device firmware" in caplog.text
     )
+
+
+def test_info_future_returns_without_waiting(caplog):
+    i = version_check.VersionCheckInterceptor(None, "dev:647")
+    call = Pending()
+    with caplog.at_level(logging.WARNING):
+        assert (
+            i.intercept_unary_unary(
+                lambda d, r: call, details(version_check.INFO_METHOD), None
+            )
+            is call
+        )
+        assert "older than this client" not in caplog.text
+        call.finish(SimpleNamespace(name="mint-matcha", synapse_version=OLD))
+    assert 'Device "mint-matcha" runs' in caplog.text
 
 
 def test_other_calls_check_once_and_warn_once_per_device(caplog, monkeypatch):

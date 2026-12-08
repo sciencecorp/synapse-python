@@ -71,6 +71,12 @@ class VersionCheckInterceptor(
         except Exception as e:  # never let the check break the real call
             logger.debug("Synapse API version check skipped: %s", e)
 
+    def _check_response(self, call) -> None:
+        try:
+            warn_if_outdated(self._uri, call.result())
+        except Exception as e:  # failed or cancelled Info: nothing to check
+            logger.debug("Synapse API version check skipped: %s", e)
+
     def _before(self, call_details) -> None:
         if call_details.method != INFO_METHOD and self._claim_check():
             self._check_via_info()
@@ -78,10 +84,9 @@ class VersionCheckInterceptor(
     def intercept_unary_unary(self, continuation, call_details, request):
         if call_details.method == INFO_METHOD and self._claim_check():
             call = continuation(call_details, request)
-            try:
-                warn_if_outdated(self._uri, call.result())
-            except Exception as e:
-                logger.debug("Synapse API version check skipped: %s", e)
+            # A callback, not call.result(): Info.future() must return without waiting. A call
+            # that is already done (blocking Info) runs it right away, before the caller sees it.
+            call.add_done_callback(self._check_response)
             return call
         self._before(call_details)
         return continuation(call_details, request)
