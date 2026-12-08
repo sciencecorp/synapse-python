@@ -82,7 +82,8 @@ def add_commands(subparsers: argparse._SubParsersAction):
         "--quantize",
         action="store_true",
         help=(
-            "Quantize the model to INT8 for DSP inference. Requires --input-list with "
+            "Quantize the model (8-bit weights; activations per --act-bitwidth) for DSP "
+            "inference. Requires --input-list with "
             "representative input samples. Quantized models run on the HTP/DSP backend "
             "for maximum performance (~1ms). Without quantization, models run on CPU."
         ),
@@ -186,6 +187,14 @@ def deploy_model(args):
     if model_name is None:
         model_name = os.path.splitext(os.path.basename(args.model_path))[0]
     quantize = args.quantize
+
+    # The quantization options only mean something with --quantize; don't drop them silently
+    if not quantize and (args.act_bitwidth != 8 or args.per_channel):
+        console.print(
+            "[bold red]Error:[/bold red] --act-bitwidth and --per-channel only apply with "
+            "--quantize (without it the model runs unquantized on the CPU)."
+        )
+        return
 
     # Validate quantize + input-list
     if quantize and not args.input_list:
