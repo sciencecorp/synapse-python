@@ -26,3 +26,19 @@ def decode_firmware_version(v: int) -> str:
     if (v >> 24) & 0xFF not in (1, 2):
         return f"{v:x}"
     return f"{(v >> 16) & 0xFF}.{(v >> 8) & 0xFF}.{v & 0xFF}"
+
+
+def encode_synapse_version(version: str) -> int:
+    """Inverse of decode_synapse_version: "2.7.0" -> the DeviceInfo.synapse_version uint32."""
+    major, minor, patch = (int(p) for p in version.split("."))
+    return (major << 24) | (minor << 16) | patch
+
+
+def device_synapse_api_outdated(device_version: int) -> bool:
+    """True when a device reports an older Synapse API than this client was built against.
+
+    0 means the device didn't report a version (e.g. the simulator); that isn't flagged.
+    """
+    from synapse import _api_version
+
+    return 0 < device_version < encode_synapse_version(_api_version.SYNAPSE_API_VERSION)
