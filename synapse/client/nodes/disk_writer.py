@@ -7,7 +7,7 @@ class DiskWriter(Node):
 
     def __init__(self, filename: str, storage_device_id: int, format: int = DiskWriterFormat.kHdf5):
         """format: DiskWriterFormat.kHdf5 (default, .h5) or DiskWriterFormat.kBinary
-        (SpikeGLX-compatible .bin + .meta, readable by SpikeInterface)."""
+        (.bin + .meta, readable by SpikeInterface)."""
         self.filename = filename
         self.storage_device_id = storage_device_id
         self.format = format
