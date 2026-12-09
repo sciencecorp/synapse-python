@@ -64,10 +64,11 @@ def test_service_unit_ld_path_matches_device_path_helper():
     assert app_lib_device_path("synapse-example-app") + ":" in unit
 
 
-def test_private_qnn_needs_sdk_0_7_1_or_newer():
-    assert sdk_supports_private_qnn("0.7.1")
+def test_private_qnn_needs_sdk_0_7_2_or_newer():
+    assert sdk_supports_private_qnn("0.7.2")
     assert sdk_supports_private_qnn("0.8.0")
-    assert sdk_supports_private_qnn("0.7.1+dev.20261208T000000Z.gabc1234")
+    assert sdk_supports_private_qnn("0.7.2+dev.20261208T000000Z.gabc1234")
+    assert not sdk_supports_private_qnn("0.7.1")
     assert not sdk_supports_private_qnn("0.7.0")
     assert not sdk_supports_private_qnn("0.6.5")
     assert not sdk_supports_private_qnn("")

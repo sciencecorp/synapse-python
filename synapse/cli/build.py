@@ -366,7 +366,7 @@ def build_app(
 # synapse-app-sdk opens the QNN libraries by file name from this version on (searching the app's
 # LD_LIBRARY_PATH first), so an app can carry its own copies; older SDKs open /usr/lib/libQnn*.so
 # by absolute path, so their apps still need the QNN libraries in the shared /usr/lib
-PRIVATE_QNN_SDK_VERSION = (0, 7, 1)
+PRIVATE_QNN_SDK_VERSION = (0, 7, 2)
 
 
 def sdk_supports_private_qnn(sdk_version: str | None) -> bool:
