@@ -2,9 +2,12 @@ import os
 
 from synapse.cli.build import (
     _app_lib_parts,
+    app_dsp_device_path,
+    app_dsp_staging_dir,
     app_lib_device_path,
     app_lib_staging_dir,
     render_service_unit,
+    sdk_supports_private_qnn,
 )
 
 
@@ -59,3 +62,33 @@ def test_service_unit_keeps_sysctl_execstartpre_hooks():
 def test_service_unit_ld_path_matches_device_path_helper():
     unit = render_service_unit("synapse-example-app")
     assert app_lib_device_path("synapse-example-app") + ":" in unit
+
+
+def test_private_qnn_needs_sdk_0_7_1_or_newer():
+    assert sdk_supports_private_qnn("0.7.1")
+    assert sdk_supports_private_qnn("0.8.0")
+    assert sdk_supports_private_qnn("0.7.1+dev.20261208T000000Z.gabc1234")
+    assert not sdk_supports_private_qnn("0.7.0")
+    assert not sdk_supports_private_qnn("0.6.5")
+    assert not sdk_supports_private_qnn("")
+    assert not sdk_supports_private_qnn(None)
+
+
+def test_app_dsp_dir_is_private_to_the_app():
+    assert app_dsp_device_path("myapp") == "/opt/scifi/apps/myapp/dsp"
+    staging = "/tmp/stg"
+    assert app_dsp_staging_dir(staging, "myapp") == os.path.join(
+        staging, "opt", "scifi", "apps", "myapp", "dsp"
+    )
+
+
+def test_service_unit_with_private_qnn_searches_the_app_dsp_dir_first():
+    unit = render_service_unit("myapp", private_qnn=True)
+    assert (
+        'Environment="ADSP_LIBRARY_PATH=/opt/scifi/apps/myapp/dsp;/usr/lib/rfsa/adsp;/dsp"'
+        in unit
+    )
+
+
+def test_service_unit_without_private_qnn_leaves_the_dsp_search_path_alone():
+    assert "ADSP_LIBRARY_PATH" not in render_service_unit("myapp")

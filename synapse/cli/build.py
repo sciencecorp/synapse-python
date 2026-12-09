@@ -363,6 +363,22 @@ def build_app(
     return False
 
 
+# synapse-app-sdk opens the QNN libraries by file name from this version on (searching the app's
+# LD_LIBRARY_PATH first), so an app can carry its own copies; older SDKs open /usr/lib/libQnn*.so
+# by absolute path, so their apps still need the QNN libraries in the shared /usr/lib
+PRIVATE_QNN_SDK_VERSION = (0, 7, 1)
+
+
+def sdk_supports_private_qnn(sdk_version: str | None) -> bool:
+    """True if an app built against *sdk_version* (e.g. "0.7.1") can load private QNN libs."""
+    if not sdk_version:
+        return False
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", sdk_version.strip())
+    return (
+        bool(match) and tuple(int(x) for x in match.groups()) >= PRIVATE_QNN_SDK_VERSION
+    )
+
+
 def _app_lib_parts(app_name: str) -> list[str]:
     """Path segments for an app's private library directory.
 
@@ -382,14 +398,36 @@ def app_lib_staging_dir(staging_dir: str, app_name: str) -> str:
     return os.path.join(staging_dir, *_app_lib_parts(app_name))
 
 
-def render_service_unit(app_name: str) -> str:
+def _app_dsp_parts(app_name: str) -> list[str]:
+    """Path segments for the app's private DSP library dir (QNN skel, Hexagon libc++)."""
+    return ["opt", "scifi", "apps", app_name, "dsp"]
+
+
+def app_dsp_device_path(app_name: str) -> str:
+    """Absolute on-device path to *app_name*'s private DSP lib dir."""
+    return "/" + "/".join(_app_dsp_parts(app_name))
+
+
+def app_dsp_staging_dir(staging_dir: str, app_name: str) -> str:
+    """Host staging path that maps to the app's private DSP lib dir inside the .deb."""
+    return os.path.join(staging_dir, *_app_dsp_parts(app_name))
+
+
+def render_service_unit(app_name: str, private_qnn: bool = False) -> str:
     """Render the systemd unit text for *app_name*.
 
     The app's private lib dir is placed first on LD_LIBRARY_PATH so the app loads
     the exact synapse-app-sdk (and other bundled libs) it was built against, ahead
-    of the shared /opt/scifi/lib fallback.
+    of the shared /opt/scifi/lib fallback. With *private_qnn*, the DSP side looks
+    in the app's private DSP dir first too (ADSP_LIBRARY_PATH), so the QNN skel
+    matches the app's own QNN libraries.
     """
     app_lib = app_lib_device_path(app_name)
+    adsp = (
+        f'Environment="ADSP_LIBRARY_PATH={app_dsp_device_path(app_name)};/usr/lib/rfsa/adsp;/dsp"\n'
+        if private_qnn
+        else ""
+    )
     return f"""[Unit]
 Description=Synapse Application
 After=network-online.target
@@ -404,7 +442,7 @@ Restart=no
 ExecStartPre=/sbin/sysctl -w net.core.wmem_max=4194304
 ExecStartPre=/sbin/sysctl -w net.core.wmem_default=4194304
 Environment=LD_LIBRARY_PATH={app_lib}:/opt/scifi/usr-libs:/opt/scifi/lib
-Environment=SCIFI_ROOT=/opt/scifi
+{adsp}Environment=SCIFI_ROOT=/opt/scifi
 ExecStart=/opt/scifi/bin/{app_name}
 WorkingDirectory=/opt/scifi
 
@@ -430,7 +468,42 @@ def build_deb_package(app_dir: str, app_name: str, version: str = "0.1.0") -> bo
         os.makedirs(bin_dst_dir, exist_ok=True)
         shutil.copy2(binary_path, os.path.join(bin_dst_dir, app_name))
 
-        svc_content = render_service_unit(app_name)
+        # Where the QNN libraries go depends on the SDK the app was built against
+        arch_suffix = detect_arch()
+        image_tag = f"{app_name}:latest-{arch_suffix}"
+        platform_opt = "linux/arm64" if arch_suffix == "arm64" else "linux/amd64"
+        sdk_version = None
+        try:
+            sdk_version = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--platform",
+                    platform_opt,
+                    image_tag,
+                    "dpkg-query",
+                    "-W",
+                    "-f=${Version}",
+                    "synapse-app-sdk",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+        except (subprocess.CalledProcessError, OSError):
+            pass  # unknown: treated as an older SDK below
+        private_qnn = sdk_supports_private_qnn(sdk_version)
+        if not private_qnn:
+            console.print(
+                f"[yellow]Warning: synapse-app-sdk {sdk_version or '(unknown)'} loads the QNN "
+                "libraries from the shared /usr/lib, so this app installs them there, where "
+                "another app's install or removal can replace or delete them. Rebuild against "
+                f"synapse-app-sdk >= {'.'.join(map(str, PRIVATE_QNN_SDK_VERSION))} to keep them "
+                "private to the app.[/yellow]"
+            )
+
+        svc_content = render_service_unit(app_name, private_qnn)
         svc_dst = os.path.join(
             staging_dir, "etc", "systemd", "system", f"{app_name}.service"
         )
@@ -444,13 +517,16 @@ def build_deb_package(app_dir: str, app_name: str, version: str = "0.1.0") -> bo
         # .deb maintainer script (--after-install / --before-remove /
         # --after-remove below), and dpkg makes maintainer scripts executable
         # itself at install time. The staging files' exec bits never ship.
-        postinstall_path = os.path.join(staging_dir, "postinstall.sh")
+        # Maintainer scripts live outside the staging tree: everything in it is installed, and
+        # every app would otherwise drop its scripts at the device's filesystem root
+        scripts_dir = tempfile.mkdtemp(prefix="synapse-scripts-")
+        postinstall_path = os.path.join(scripts_dir, "postinstall.sh")
         with open(postinstall_path, "w", encoding="utf-8") as fp:
             fp.write("#!/bin/bash\nset -e\nsystemctl daemon-reload\n")
         os.chmod(postinstall_path, 0o644)
         lifecycle_scripts_tmp.append(postinstall_path)
 
-        preremove_path = os.path.join(staging_dir, "preremove.sh")
+        preremove_path = os.path.join(scripts_dir, "preremove.sh")
         with open(preremove_path, "w", encoding="utf-8") as fp:
             fp.write(
                 f"#!/bin/bash\nset -e\nsystemctl stop {app_name} || true\nsystemctl disable {app_name} || true\n"
@@ -458,7 +534,7 @@ def build_deb_package(app_dir: str, app_name: str, version: str = "0.1.0") -> bo
         os.chmod(preremove_path, 0o644)
         lifecycle_scripts_tmp.append(preremove_path)
 
-        postremove_path = os.path.join(staging_dir, "postremove.sh")
+        postremove_path = os.path.join(scripts_dir, "postremove.sh")
         with open(postremove_path, "w", encoding="utf-8") as fp:
             fp.write("#!/bin/bash\nset -e\nsystemctl daemon-reload\n")
         os.chmod(postremove_path, 0o644)
@@ -467,16 +543,19 @@ def build_deb_package(app_dir: str, app_name: str, version: str = "0.1.0") -> bo
         lib_dst_dir = app_lib_staging_dir(staging_dir, app_name)
         os.makedirs(lib_dst_dir, exist_ok=True)
 
-        # QNN libraries are dlopen'd from /usr/lib/ (hardcoded paths in SDK),
-        # so they must be staged there — not in /opt/scifi/lib/
-        qnn_dst_dir = os.path.join(staging_dir, "usr", "lib")
+        # QNN libraries: host side (libQnn*.so) and DSP side (rfsa/adsp: skel, Hexagon libc++),
+        # always as one set. Private to the app when its SDK can load them from there; else
+        # the shared /usr/lib and /usr/lib/rfsa/adsp the older SDK opens by absolute path.
+        if private_qnn:
+            qnn_dst_dir = lib_dst_dir
+            dsp_dst_dir = app_dsp_staging_dir(staging_dir, app_name)
+        else:
+            qnn_dst_dir = os.path.join(staging_dir, "usr", "lib")
+            dsp_dst_dir = os.path.join(staging_dir, "usr", "lib", "rfsa", "adsp")
         os.makedirs(qnn_dst_dir, exist_ok=True)
+        os.makedirs(dsp_dst_dir, exist_ok=True)
 
         try:
-            arch_suffix = detect_arch()
-            image_tag = f"{app_name}:latest-{arch_suffix}"
-            platform_opt = "linux/arm64" if arch_suffix == "arm64" else "linux/amd64"
-
             console.print(
                 f"[yellow]Extracting SDK libraries from Docker image [bold]{image_tag}[/bold]...[/yellow]"
             )
@@ -524,7 +603,7 @@ fi
 
             subprocess.run(docker_cmd, check=True)
 
-            # Extract QNN runtime libraries → /usr/lib/ (dlopen'd by absolute path)
+            # QNN runtime libraries, to the destinations chosen above
             docker_cmd_qnn = [
                 "docker",
                 "run",
@@ -533,11 +612,13 @@ fi
                 platform_opt,
                 "-v",
                 f"{qnn_dst_dir}:/out",
+                "-v",
+                f"{dsp_dst_dir}:/dsp",
                 image_tag,
                 "/bin/bash",
                 "-c",
                 "find /usr/lib -maxdepth 1 -name 'libQnn*.so' -exec cp -a {} /out/ \\; && "
-                "if [ -d /usr/lib/rfsa ]; then cp -a /usr/lib/rfsa /out/; fi",
+                "if [ -d /usr/lib/rfsa/adsp ]; then cp -a /usr/lib/rfsa/adsp/. /dsp/; fi",
             ]
 
             subprocess.run(docker_cmd_qnn, check=True)
@@ -591,7 +672,7 @@ fi
         for path in lifecycle_scripts_tmp:
             opt = script_map.get(os.path.basename(path))
             if opt:
-                container_path = f"/pkg/{os.path.basename(path)}"
+                container_path = f"/scripts/{os.path.basename(path)}"
                 fpm_cmd.extend([opt, container_path])
 
         fpm_cmd.append(".")
@@ -620,6 +701,8 @@ fi
             "linux/amd64",
             "-v",
             f"{staging_dir}:/pkg",
+            "-v",
+            f"{scripts_dir}:/scripts",
             "-v",
             f"{dist_dir}:/out",
             "-w",
