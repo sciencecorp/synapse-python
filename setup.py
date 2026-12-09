@@ -29,7 +29,7 @@ stamp_api_version()
 
 setup(
     name="science-synapse",
-    version="2.7.2",
+    version="2.11.1",
     description="Client library and CLI for the Synapse API",
     author="Science Team",
     author_email="team@science.xyz",
@@ -63,7 +63,7 @@ setup(
     ],
     extras_require={
         "model-convert": [
-            "onnx>=1.12.0,<1.16.0",
+            "onnx==1.16.2",  # same as the converter container; first release with Python 3.12 wheels is 1.16.0
             "torch",
             "packaging",
             "protobuf",

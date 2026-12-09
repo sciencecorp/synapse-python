@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 import asyncio
-import csv
+import grpc
 from threading import Thread
 import time
 import sys
 import synapse as syn
 from synapse.api.query_pb2 import QueryRequest, StreamQueryRequest
+from synapse.cli import impedance_csv
 from google.protobuf.json_format import Parse
 
 from rich.progress import (
@@ -20,6 +21,8 @@ from rich.console import Console, Group
 from rich.live import Live
 from rich.panel import Panel
 
+from synapse.cli.errors import print_error
+
 
 class StreamingQueryClient:
     def __init__(self, uri, verbose=False):
@@ -27,7 +30,7 @@ class StreamingQueryClient:
         self.verbose = verbose
         self.console = Console()
 
-        self.device = syn.Device(self.uri, self.verbose)
+        self.device = syn.Device(self.uri, self.verbose, raise_rpc_errors=True)
         if self.verbose:
             info = self.device.info()
             self.console.log(info)
@@ -45,12 +48,20 @@ class StreamingQueryClient:
 
     def tail_logs_background(self):
         self.last_log_line = ""
-        for log in self.device.tail_logs():
-            if self.last_log_line != log.message:
-                self.last_log_line = log.message
-                self.new_log_event.set()
-            if self.log_stop_event.is_set():
-                break
+        try:
+            for log in self.device.tail_logs():
+                if self.last_log_line != log.message:
+                    self.last_log_line = log.message
+                    self.new_log_event.set()
+                if self.log_stop_event.is_set():
+                    break
+        except grpc.RpcError as error:
+            print_error(
+                self.console,
+                error,
+                context="Log stream failed",
+                verbose=self.verbose,
+            )
 
     def stream_query(self, request):
         query_type = request.request.query_type
@@ -63,7 +74,12 @@ class StreamingQueryClient:
                 self.console.log(f"[bold red]Unknown stream request: {query_type}")
                 return False
         except Exception as e:
-            self.console.log(f"[bold red] Uncaught exception during stream: {e}")
+            print_error(
+                self.console,
+                e,
+                context="Streaming query failed",
+                verbose=self.verbose,
+            )
             return False
         except KeyboardInterrupt:
             self.console.log("[yellow] Operation cancelled by user")
@@ -103,7 +119,7 @@ class StreamingQueryClient:
 
                 if response.code != 0 or not response.self_test:
                     self.console.log(
-                        f"[bold red] Failed self test, why: {response.message}"
+                        f"[bold red]Self test failed:[/bold red] {response.message}"
                     )
                     return False
 
@@ -146,6 +162,7 @@ class StreamingQueryClient:
 
         self.console.log(
             f"[cyan] Starting impedance_stream with {electrode_count} electordes"
+            f" on peripheral {query.peripheral_id}"
         )
 
         measurements_received = 0
@@ -153,10 +170,9 @@ class StreamingQueryClient:
         failed_measurements = []
 
         # Create a CSV file to read from at the beginning
+        peripheral_name = impedance_csv.resolve_peripheral_name(self.device, query)
         filename = f"impedance_measurements_{time.strftime('%Y%m%d-%H%M%S')}.csv"
-        with open(filename, "w", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerow(["Electrode ID", "Magnitude", "Phase"])
+        impedance_csv.write_header(filename, peripheral_name)
         self.console.print(f"[green] Started saving measurements to {filename}")
 
         progress = Progress(
@@ -210,12 +226,15 @@ class StreamingQueryClient:
 
                     failed_ids = [m.electrode_id for m in failed_batch]
                     progress.console.log(
-                        f"Failed to measure impedance for {failed_ids}, why: {response.message}"
+                        f"Failed to measure impedance for {failed_ids}: {response.message}"
                     )
                     for sample in failed_batch:
                         progress.console.log(
                             f"electrode id (mag, phase): {sample.electrode_id}\t {sample.magnitude},{sample.phase}"
                         )
+                    self.save_measurement_batch(
+                        filename, failed_batch, status=impedance_csv.STATUS_FAILED
+                    )
                     measurements_received += len(failed_batch)
                     progress.update(
                         task, completed=min(measurements_received, electrode_count)
@@ -256,8 +275,8 @@ class StreamingQueryClient:
 
     def display_impedance_results(self, measurements):
         table = Table(title="Impedance Measurements")
-        table.add_column("Electorde ID", justify="right")
-        table.add_column("Magnitude (kΩ)", justify="right")
+        table.add_column("Electrode ID", justify="right")
+        table.add_column("Magnitude (Ω)", justify="right")
         table.add_column("Phase (°)", justify="right")
 
         for measurement in measurements:
@@ -268,14 +287,11 @@ class StreamingQueryClient:
             )
         self.console.print(table)
 
-    def save_measurement_batch(self, filename, measurements):
+    def save_measurement_batch(
+        self, filename, measurements, status=impedance_csv.STATUS_OK
+    ):
         # Save a batch of measurements as they come in
-        with open(filename, "a", newline="") as f:
-            writer = csv.writer(f)
-            for measurement in measurements:
-                writer.writerow(
-                    [measurement.electrode_id, measurement.magnitude, measurement.phase]
-                )
+        impedance_csv.append_measurements(filename, measurements, status=status)
 
 
 def load_config_from_file(path_to_config):
@@ -317,5 +333,10 @@ if __name__ == "__main__":
             print("Failed to stream query for device")
             sys.exit(1)
     except Exception as e:
-        print(f"Failed to stream query. Why: {e}")
+        print_error(
+            Console(stderr=True),
+            e,
+            context="Streaming query failed",
+            verbose=args.verbose,
+        )
         sys.exit(1)

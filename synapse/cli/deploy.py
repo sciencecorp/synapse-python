@@ -4,6 +4,7 @@ import os
 from rich.console import Console, Group
 from rich.live import Live
 from rich.panel import Panel
+from synapse.cli.errors import error_message
 from rich.spinner import Spinner
 from rich.text import Text
 
@@ -70,12 +71,19 @@ def create_metadata(file_path, console):
     return metadata
 
 
-def deploy_package(ip_address, deb_package_path):
-    """Deploy the package to the device"""
+def deploy_package(ip_address, deb_package_path, timeout=None):
+    """Deploy a .deb package to the device via gRPC DeployApp streaming.
+
+    Returns True when the package was streamed and all device responses were
+    received without error; False on any failure (connection, gRPC, or I/O).
+    Callers can use the return value to decide whether to continue with
+    subsequent packages. ``timeout`` bounds the whole DeployApp call in
+    seconds (upload and install); None waits indefinitely.
+    """
     package_filename = os.path.basename(deb_package_path)
     console.clear_live()
 
-    device = syn.Device(ip_address, False)
+    device = syn.Device(ip_address, False, raise_rpc_errors=True)
     metadata = create_metadata(deb_package_path, console)
     console.print(
         f"[bold green]Deploying:[/bold green] [cyan]{package_filename}[/cyan]"
@@ -113,7 +121,9 @@ def deploy_package(ip_address, deb_package_path):
                     yield chunk
 
             try:
-                device_responses = device.rpc.DeployApp(chunk_generator())
+                device_responses = device.rpc.DeployApp(
+                    chunk_generator(), timeout=timeout
+                )
                 current_index = 0
 
                 # Process each response from the device
@@ -172,12 +182,15 @@ def deploy_package(ip_address, deb_package_path):
                         break
 
                 # Add the error message at the bottom
-                display_items.append(f"[bold red]Error: {str(e)}[/bold red]")
+                display_items.append(
+                    f"[bold red]Error:[/bold red] {error_message(e, device.verbose)}"
+                )
 
                 # Update the panel with progress and error
                 response_panel.renderable = Group(*display_items)
                 response_panel.border_style = "red"
                 live.refresh()
+                return False
 
         except Exception as e:
             # For the outer exception, also preserve any progress made
@@ -189,12 +202,18 @@ def deploy_package(ip_address, deb_package_path):
                     display_items.append(f"[green]✓[/green] Step {i + 1}: {resp}")
 
             # Add the error message
-            display_items.append(f"[bold red]Error during setup: {str(e)}[/bold red]")
+            display_items.append(
+                "[bold red]Error:[/bold red] "
+                f"Deployment setup failed: {error_message(e, device.verbose)}"
+            )
 
             # Update the panel with progress and error
             response_panel.renderable = Group(*display_items)
             response_panel.border_style = "red"
             live.refresh()
+            return False
+
+    return True
 
 
 def deploy_cmd(args):

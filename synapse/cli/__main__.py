@@ -10,6 +10,7 @@ from rich.logging import RichHandler
 
 from synapse import SYNAPSE_API_VERSION
 from synapse.cli import (
+    auth,
     apps,
     deploy_model,
     discover,
@@ -21,6 +22,7 @@ from synapse.cli import (
     taps,
     settings,
 )
+from synapse.cli.errors import run_action
 from synapse.utils.discover import find_device_by_name
 
 
@@ -36,7 +38,8 @@ def setup_device_uri(args):
     if not args.uri:
         # User doesn't want to use something that needs a uri
         return args
-    if not is_valid_ip(args.uri):
+    # Device accepts ip:port, so only the host part decides name vs address.
+    if not (is_valid_ip(args.uri) or is_valid_ip(args.uri.rsplit(":", 1)[0])):
         # User passed in a name
         console = Console()
         device_ip = find_device_by_name(args.uri, console, False, 60)
@@ -47,7 +50,12 @@ def setup_device_uri(args):
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, handlers=[RichHandler()])
+    logging.basicConfig(
+        level=logging.INFO,
+        # RichHandler prints the level and time itself; the default format would repeat them.
+        format="%(message)s",
+        handlers=[RichHandler(show_path=False, show_time=False)],
+    )
     parser = argparse.ArgumentParser(
         description="Synapse Device Manager",
         formatter_class=lambda prog: argparse.HelpFormatter(prog, width=124),
@@ -74,6 +82,7 @@ def main():
     )
     subparsers = parser.add_subparsers(title="Commands")
     discover.add_commands(subparsers)
+    auth.add_commands(subparsers)
     rpc.add_commands(subparsers)
     streaming.add_commands(subparsers)
     offline_plot.add_commands(subparsers)
@@ -83,29 +92,26 @@ def main():
     peripherals.add_commands(subparsers)
     settings.add_commands(subparsers)
     deploy_model.add_commands(subparsers)
-    args = parser.parse_args()
+    args = peripherals.parse_args_with_passthrough(parser)
 
-    # If we need to setup the device URI, do that now
-    args = setup_device_uri(args)
-    if not args:
-        return
+    def run_parsed_command():
+        # If we need to setup the device URI, do that now
+        resolved_args = setup_device_uri(args)
+        if not resolved_args:
+            return False
 
-    try:
-        if hasattr(args, "func"):
-            args.func(args)
-        else:
-            parser.print_help()
-    except Exception as e:
-        console = Console()
-        console.log(f"[bold red] Uncaught error during function. Why: {e}")
+        if hasattr(resolved_args, "func"):
+            return resolved_args.func(resolved_args)
+
         parser.print_help()
-    except KeyboardInterrupt:
-        print("User cancelled request")
+        return None
+
+    return run_action(
+        run_parsed_command,
+        console=Console(stderr=True),
+        verbose=args.verbose,
+    )
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception as e:
-        print(f"Uncaught error in CLI. Why: {e}")
-        sys.exit(1)
+    sys.exit(main())
