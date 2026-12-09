@@ -1,5 +1,6 @@
 """PyTorch to ONNX model conversion."""
 
+import inspect
 import os
 import tempfile
 from typing import Optional
@@ -38,8 +39,12 @@ def convert_pt_to_onnx(
                 "[bold red]Error:[/bold red] .pt models need the model-conversion extra "
                 "(PyTorch and ONNX), which a plain install does not include."
             )
-            console.print("[yellow]Install it with: pip install 'science-synapse\\[model-convert]'[/yellow]")
-            console.print("[yellow]Or export your model to .onnx and deploy that instead.[/yellow]")
+            console.print(
+                "[yellow]Install it with: pip install 'science-synapse\\[model-convert]'[/yellow]"
+            )
+            console.print(
+                "[yellow]Or export your model to .onnx and deploy that instead.[/yellow]"
+            )
         return None
 
     if console:
@@ -91,6 +96,11 @@ def convert_pt_to_onnx(
     if console:
         console.print(f"[blue]Exporting to ONNX: {output_path}...[/blue]")
 
+    # The TorchScript exporter: it writes exactly ONNX_OPSET. Newer torch defaults to the dynamo
+    # exporter, which needs the separate onnxscript package and may pick its own opset.
+    legacy = {}
+    if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+        legacy["dynamo"] = False
     try:
         torch.onnx.export(
             model,
@@ -102,6 +112,7 @@ def convert_pt_to_onnx(
             input_names=["input"],
             output_names=["output"],
             dynamic_axes=None,  # Static shapes for device deployment
+            **legacy,
         )
     except Exception as e:
         if console:
