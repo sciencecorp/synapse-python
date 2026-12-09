@@ -38,3 +38,11 @@ def test_stream_without_any_map_falls_back_to_positional():
     rate, rows, first_frames = detect_stream_parameters(tap, Console(quiet=True))
     assert rows.channel_ids == [0, 1, 2]
     assert [f.sequence_number for f in first_frames] == [0, 1]
+
+
+def test_stops_waiting_after_one_map_interval_without_a_map():
+    # 30 kHz stream: a map is due within 30000 frames, so frame 30000 ends the wait.
+    tap = FakeTap([_frame(0, False), _frame(29_999, False), _frame(30_000, False), _frame(30_001, True)])
+    _, rows, first_frames = detect_stream_parameters(tap, Console(quiet=True))
+    assert [f.sequence_number for f in first_frames] == [0, 29_999, 30_000]
+    assert rows.channel_ids == [0, 1, 2]

@@ -742,6 +742,12 @@ def detect_stream_parameters(broadband_tap, console, channel_to_electrode=None):
             first_frames.append(frame)
             if len(frame.channel_ranges) > 0:
                 map_frame = frame
+            elif (
+                frame.sample_rate_hz > 0
+                and frame.sequence_number - first_frames[0].sequence_number
+                >= frame.sample_rate_hz
+            ):
+                break  # a full map interval with no map: this stream doesn't send one
 
         if not first_frames:
             console.print(
