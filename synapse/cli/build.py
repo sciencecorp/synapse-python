@@ -16,6 +16,26 @@ from rich.panel import Panel
 console = Console()
 
 
+# Package version when manifest.json has no "version"
+DEFAULT_APP_VERSION = "0.1.0"
+# A Debian upstream version: starts with a digit; letters, digits and . + ~ (no "-", which
+# would read as a Debian revision)
+_APP_VERSION_RE = re.compile(r"^[0-9][A-Za-z0-9.+~]*$")
+
+
+def app_version(manifest: dict[str, Any]) -> str:
+    """The package version for an app: manifest.json's "version", else DEFAULT_APP_VERSION."""
+    version = manifest.get("version")
+    if version is None:
+        console.print(
+            f'[yellow]manifest.json has no "version"; packaging as {DEFAULT_APP_VERSION}. '
+            'Add one (e.g. "version": "1.0.0") so the device shows which build is '
+            "installed.[/yellow]"
+        )
+        return DEFAULT_APP_VERSION
+    return version
+
+
 def validate_manifest(manifest_path: str) -> dict[str, Any] | Literal[False]:
     """Return the parsed ``manifest.json`` dictionary or ``False`` on error."""
 
@@ -26,6 +46,15 @@ def validate_manifest(manifest_path: str) -> dict[str, Any] | Literal[False]:
         if "name" not in manifest:
             console.print(
                 "[bold red]Error:[/bold red] manifest.json is missing required 'name' property"
+            )
+            return False
+        version = manifest.get("version")
+        if version is not None and not (
+            isinstance(version, str) and _APP_VERSION_RE.match(version)
+        ):
+            console.print(
+                f'[bold red]Error:[/bold red] manifest.json "version" {version!r} is not a '
+                'valid version: use digits and dots, e.g. "1.2.0"'
             )
             return False
         return manifest
@@ -692,6 +721,10 @@ fi
 
         dist_dir = os.path.join(app_dir, "dist")
         os.makedirs(dist_dir, exist_ok=True)
+        # Only this build's .deb of this app stays in dist/: with versions, an older build's
+        # would otherwise be picked up (and deployed) by find_deb_package
+        for old in glob.glob(os.path.join(dist_dir, f"{app_name}_*.deb")):
+            os.remove(old)
 
         docker_fpm_cmd = [
             "docker",
@@ -743,9 +776,11 @@ fi
         pass
 
 
-def package_app(app_dir: str, app_name: str) -> bool:
+def package_app(
+    app_dir: str, app_name: str, version: str = DEFAULT_APP_VERSION
+) -> bool:
     """Thin wrapper used by callers (e.g., CLI) to build the .deb."""
-    return build_deb_package(app_dir, app_name)
+    return build_deb_package(app_dir, app_name, version)
 
 
 def find_deb_package(dist_dir: str, package_name: str | None = None) -> str | None:
@@ -795,7 +830,7 @@ def build_cmd(args) -> None:
         )
 
     # 2. Package (.deb)
-    if not package_app(app_dir, app_name):
+    if not package_app(app_dir, app_name, app_version(manifest)):
         return
 
     # 3. Locate artefact and present summary panel
