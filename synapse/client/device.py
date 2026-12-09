@@ -33,6 +33,7 @@ class Device(object):
     def __init__(self, uri, verbose=False, raise_rpc_errors=False):
         if not uri:
             raise ValueError("URI cannot be empty or none")
+        self.verbose = verbose  # read by the CLI when it reports an error
         if len(uri.split(":")) != 2:
             self.uri = uri + f":{DEFAULT_SYNAPSE_PORT}"
         else:
