@@ -262,7 +262,7 @@ def deploy_cmd(args):
             )
             return
 
-        if not builder.package_app(app_dir, app_name):
+        if not builder.package_app(app_dir, app_name, builder.app_version(manifest)):
             return
 
         dist_dir = os.path.join(app_dir, "dist")
