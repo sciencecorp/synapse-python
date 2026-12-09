@@ -25,6 +25,9 @@ from synapse.utils.electrode_ids import (
 )
 from synapse.api.datatype_pb2 import BroadbandFrame
 
+# The device repeats the channel map (BroadbandFrame.channel_ranges) once a
+# second rather than on every frame; wait a little longer than that for one.
+CHANNEL_MAP_WAIT_S = 2.0
 
 class StreamMonitor:
     def __init__(self, console: Console):
@@ -712,32 +715,46 @@ def list_available_taps(args, device, console):
 
 
 def detect_stream_parameters(broadband_tap, console, channel_to_electrode=None):
-    """Detect sample rate and channel identity from the first message
+    """Detect sample rate and channel identity from the start of the stream
 
-    Returns (sample_rate, electrode_rows, first_frame). `electrode_rows` carries
+    Returns (sample_rate, electrode_rows, first_frames). `electrode_rows` carries
     one id per frame_data entry: the physical electrode where the device
     configuration lets us resolve it, and a documented fallback otherwise. It
     replaces the old range(num_channels), which labeled every row by its
     position and so mislabeled any sparse or non-ascending configuration.
+
+    The device sends the channel map (channel_ranges) about once a second, not
+    on every frame, so this reads until a frame carries one. `first_frames` is
+    every frame read on the way, so none of them are lost from the recording.
     """
     console.log("[cyan]Detecting stream parameters from first message...[/cyan]")
 
     try:
-        # Get the first message to detect parameters
-        first_message = broadband_tap.read(timeout_ms=5000)
-        if not first_message:
+        first_frames = []
+        map_frame = None
+        deadline = time.time() + CHANNEL_MAP_WAIT_S
+        while map_frame is None and time.time() < deadline:
+            message = broadband_tap.read(timeout_ms=5000)
+            if not message:
+                break
+            frame = BroadbandFrame()
+            frame.ParseFromString(message)
+            first_frames.append(frame)
+            if len(frame.channel_ranges) > 0:
+                map_frame = frame
+
+        if not first_frames:
             console.print(
                 "[bold red]Failed to receive first message for parameter detection[/bold red]"
             )
             return None, None, None
 
-        # Parse the first frame
-        first_frame = BroadbandFrame()
-        first_frame.ParseFromString(first_message)
+        # Older firmware and peripherals that never send a map: legacy layout.
+        layout_frame = map_frame or first_frames[0]
 
         # Extract parameters
-        sample_rate = first_frame.sample_rate_hz
-        electrode_rows = derive_electrode_row_ids(first_frame, channel_to_electrode)
+        sample_rate = layout_frame.sample_rate_hz
+        electrode_rows = derive_electrode_row_ids(layout_frame, channel_to_electrode)
         if electrode_rows is None:
             console.print("[bold red]First message carried no channel data[/bold red]")
             return None, None, None
@@ -751,7 +768,7 @@ def detect_stream_parameters(broadband_tap, console, channel_to_electrode=None):
         for warning in electrode_rows.warnings:
             console.print(f"[yellow]{warning}[/yellow]")
 
-        return sample_rate, electrode_rows, first_frame
+        return sample_rate, electrode_rows, first_frames
 
     except Exception as e:
         print_error(console, e, context="Failed to detect stream parameters")
@@ -823,7 +840,7 @@ def create_status_line(monitor, writer=None) -> Text:
     return text
 
 
-def stream_data(broadband_tap, writer, plotter, monitor, first_frame, console, args):
+def stream_data(broadband_tap, writer, plotter, monitor, first_frames, console, args):
     """Simple streaming function using threaded writer"""
     duration_exceeded = False
     start_time = time.time()
@@ -831,8 +848,8 @@ def stream_data(broadband_tap, writer, plotter, monitor, first_frame, console, a
     try:
         console.print("[cyan]Starting data streaming... (Ctrl+C to stop)[/cyan]")
 
-        # Process the first frame that we already read for parameter detection
-        if first_frame:
+        # Process the frames we already read for parameter detection
+        for first_frame in first_frames or []:
             if writer:
                 writer.put(first_frame)
             if plotter:
@@ -990,7 +1007,7 @@ def read(args):
     channel_to_electrode = build_channel_to_electrode_map(device_info)
 
     # Detect stream parameters from the first message
-    sample_rate, electrode_rows, first_frame = detect_stream_parameters(
+    sample_rate, electrode_rows, first_frames = detect_stream_parameters(
         broadband_tap, console, channel_to_electrode
     )
     if sample_rate is None:
@@ -1045,7 +1062,7 @@ def read(args):
     monitor.start()
 
     # Run the streaming function
-    stream_data(broadband_tap, writer, plotter, monitor, first_frame, console, args)
+    stream_data(broadband_tap, writer, plotter, monitor, first_frames, console, args)
 
     # Stop the device after streaming is complete
     console.log("[cyan]Stopping device...[/cyan]")
