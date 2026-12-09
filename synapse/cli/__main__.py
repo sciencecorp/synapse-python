@@ -52,7 +52,9 @@ def setup_device_uri(args):
 def main():
     logging.basicConfig(
         level=logging.INFO,
-        handlers=[RichHandler(show_path=False)],
+        # RichHandler prints the level and time itself; the default format would repeat them.
+        format="%(message)s",
+        handlers=[RichHandler(show_path=False, show_time=False)],
     )
     parser = argparse.ArgumentParser(
         description="Synapse Device Manager",
