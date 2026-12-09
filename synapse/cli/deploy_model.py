@@ -4,7 +4,6 @@ import argparse
 
 import grpc
 import os
-from typing import Optional
 
 from rich.console import Console
 from rich import progress
@@ -51,17 +50,24 @@ def add_commands(subparsers: argparse._SubParsersAction):
     # Used only with device firmware that predates pairing, which still
     # deploys over SFTP with its own password.
     parser.add_argument(
-        "--username", type=str, default=DEFAULT_SFTP_USER,
+        "--username",
+        type=str,
+        default=DEFAULT_SFTP_USER,
         help=f"SFTP username, for older device firmware only (default: {DEFAULT_SFTP_USER})",
     )
 
     parser.add_argument(
-        "--env-file", "-e", type=str, default=DEFAULT_ENV_FILE,
+        "--env-file",
+        "-e",
+        type=str,
+        default=DEFAULT_ENV_FILE,
         help=f"File the SFTP password is saved in, for older device firmware only (default: {DEFAULT_ENV_FILE})",
     )
 
     parser.add_argument(
-        "--forget-password", "-f", action="store_true",
+        "--forget-password",
+        "-f",
+        action="store_true",
         help="Do not save the SFTP password, for older device firmware only",
     )
 
@@ -76,9 +82,31 @@ def add_commands(subparsers: argparse._SubParsersAction):
         "--quantize",
         action="store_true",
         help=(
-            "Quantize the model to INT8 for DSP inference. Requires --input-list with "
+            "Quantize the model (8-bit weights; activations per --act-bitwidth) for DSP "
+            "inference. Requires --input-list with "
             "representative input samples. Quantized models run on the HTP/DSP backend "
             "for maximum performance (~1ms). Without quantization, models run on CPU."
+        ),
+    )
+
+    parser.add_argument(
+        "--act-bitwidth",
+        type=int,
+        choices=(8, 16),
+        default=8,
+        help=(
+            "Activation bit width for --quantize (weights stay 8-bit). 16 keeps more "
+            "precision, e.g. for inputs with a wide range or values fed back step to step, "
+            "at some speed cost."
+        ),
+    )
+
+    parser.add_argument(
+        "--per-channel",
+        action="store_true",
+        help=(
+            "With --quantize, give each output channel / row of a weight its own scale "
+            "instead of one per tensor. Usually more accurate, at about the same speed."
         ),
     )
 
@@ -108,7 +136,9 @@ def deploy_model(args):
 
     # Validate model path
     if not os.path.exists(args.model_path):
-        console.print(f"[bold red]Error:[/bold red] Model file not found: {args.model_path}")
+        console.print(
+            f"[bold red]Error:[/bold red] Model file not found: {args.model_path}"
+        )
         return
 
     # Parse input shape if provided
@@ -120,7 +150,9 @@ def deploy_model(args):
             console.print(
                 f"[bold red]Error:[/bold red] Invalid input shape format: {args.input_shape}"
             )
-            console.print('[yellow]Expected format: "dim1,dim2,..." (e.g., "1,32,64")[/yellow]')
+            console.print(
+                '[yellow]Expected format: "dim1,dim2,..." (e.g., "1,32,64")[/yellow]'
+            )
             return
 
     # Default dynamic dimensions to 1 if the model has them and no --input-shape given
@@ -156,6 +188,14 @@ def deploy_model(args):
         model_name = os.path.splitext(os.path.basename(args.model_path))[0]
     quantize = args.quantize
 
+    # The quantization options only mean something with --quantize; don't drop them silently
+    if not quantize and (args.act_bitwidth != 8 or args.per_channel):
+        console.print(
+            "[bold red]Error:[/bold red] --act-bitwidth and --per-channel only apply with "
+            "--quantize (without it the model runs unquantized on the CPU)."
+        )
+        return
+
     # Validate quantize + input-list
     if quantize and not args.input_list:
         console.print(
@@ -170,7 +210,7 @@ def deploy_model(args):
         return
 
     if quantize:
-        fmt_str = "Quantized DLC (INT8) — runs on DSP"
+        fmt_str = f"Quantized DLC (INT8 weights, {args.act_bitwidth}-bit activations) — runs on DSP"
     else:
         fmt_str = "ONNX (float32) — runs on CPU via ONNX Runtime"
 
@@ -191,6 +231,8 @@ def deploy_model(args):
             input_shape=input_shape,
             snpe_root=args.snpe_root,
             quantize=quantize,
+            act_bitwidth=args.act_bitwidth,
+            per_channel=args.per_channel,
             input_list=args.input_list,
             console=console,
         )
@@ -239,7 +281,9 @@ def deploy_model(args):
     device = Device(args.uri, getattr(args, "verbose", False))
     if _uses_sftp(device, console):
         if _deploy_over_sftp(args, deploy_path, model_name, remote_ext, console):
-            _report_deployed(console, model_name, remote_ext, quantize)
+            _report_deployed(
+                console, model_name, remote_ext, quantize, args.act_bitwidth
+            )
         return
 
     try:
@@ -251,7 +295,9 @@ def deploy_model(args):
         # reports existence.
         remote_path = f"{DEVICE_MODEL_DIR}/{model_name}{remote_ext}"
         try:
-            existing = {f.path for f in files_client.list_files(device, DEVICE_MODEL_DIR)}
+            existing = {
+                f.path for f in files_client.list_files(device, DEVICE_MODEL_DIR)
+            }
         except grpc.RpcError as e:
             if e.code() == grpc.StatusCode.UNAUTHENTICATED:
                 console.print(
@@ -273,28 +319,38 @@ def deploy_model(args):
 
         # Step 5: Upload the model file
         _upload_file(device, deploy_path, remote_path, console)
-        _report_deployed(console, model_name, remote_ext, quantize)
+        _report_deployed(console, model_name, remote_ext, quantize, args.act_bitwidth)
 
     finally:
         pass
 
 
-def _report_deployed(console: Console, model_name: str, remote_ext: str, quantize: bool):
+def _report_deployed(
+    console: Console,
+    model_name: str,
+    remote_ext: str,
+    quantize: bool,
+    act_bitwidth: int = 8,
+):
     console.print()
     console.print("[bold green]Model deployed successfully![/bold green]")
     console.print()
     console.print(f"  Model deployed: [cyan]models/{model_name}{remote_ext}[/cyan]")
     if quantize:
-        console.print(f"  Runtime: [cyan]DSP (quantized INT8)[/cyan]")
+        console.print(
+            f"  Runtime: [cyan]DSP (INT8 weights, {act_bitwidth}-bit activations)[/cyan]"
+        )
     else:
-        console.print(f"  Runtime: [cyan]CPU (float32, ONNX Runtime)[/cyan]")
+        console.print("  Runtime: [cyan]CPU (float32, ONNX Runtime)[/cyan]")
         console.print()
         console.print(
             "  [dim]Tip: for faster DSP inference (~1ms), redeploy with --quantize --input-list[/dim]"
         )
     console.print()
     console.print("  To load in your app:")
-    console.print(f'    [cyan]auto model = synapse::create_model("{model_name}");[/cyan]')
+    console.print(
+        f'    [cyan]auto model = synapse::create_model("{model_name}");[/cyan]'
+    )
 
 
 def _upload_file(device, local_path: str, remote_path: str, console: Console):
@@ -332,8 +388,12 @@ def _upload_file(device, local_path: str, remote_path: str, console: Console):
 SFTP_MODEL_DIR = f"/{DEVICE_MODEL_DIR}"
 
 
-def _deploy_over_sftp(args, deploy_path: str, model_name: str, remote_ext: str, console: Console) -> bool:
-    result = sftp.setup_connection(args.uri, args.username, args.env_file, args.forget_password, console)
+def _deploy_over_sftp(
+    args, deploy_path: str, model_name: str, remote_ext: str, console: Console
+) -> bool:
+    result = sftp.setup_connection(
+        args.uri, args.username, args.env_file, args.forget_password, console
+    )
     if result is None:
         return False
     ssh, sftp_conn = result
@@ -391,7 +451,7 @@ def _ensure_model_dir(sftp_conn, ssh, console: Console):
         pass
 
     console.print(
-        f"[bold red]Error: Could not create model directory on device.[/bold red]"
+        "[bold red]Error: Could not create model directory on device.[/bold red]"
     )
 
 

@@ -1,10 +1,16 @@
 """PyTorch to ONNX model conversion."""
 
+import inspect
 import os
 import tempfile
 from typing import Optional
 
 from rich.console import Console
+
+# Devices run ONNX Runtime 1.16.3, which executes up to opset 19. 17 is the lowest opset with
+# Trilu (causal masks in transformer decoders) and LayerNormalization, so transformer models
+# such as Whisper export; opset 13 rejected aten::triu outright.
+ONNX_OPSET = 17
 
 
 def convert_pt_to_onnx(
@@ -33,8 +39,12 @@ def convert_pt_to_onnx(
                 "[bold red]Error:[/bold red] .pt models need the model-conversion extra "
                 "(PyTorch and ONNX), which a plain install does not include."
             )
-            console.print("[yellow]Install it with: pip install 'science-synapse\\[model-convert]'[/yellow]")
-            console.print("[yellow]Or export your model to .onnx and deploy that instead.[/yellow]")
+            console.print(
+                "[yellow]Install it with: pip install 'science-synapse\\[model-convert]'[/yellow]"
+            )
+            console.print(
+                "[yellow]Or export your model to .onnx and deploy that instead.[/yellow]"
+            )
         return None
 
     if console:
@@ -86,17 +96,23 @@ def convert_pt_to_onnx(
     if console:
         console.print(f"[blue]Exporting to ONNX: {output_path}...[/blue]")
 
+    # The TorchScript exporter: it writes exactly ONNX_OPSET. Newer torch defaults to the dynamo
+    # exporter, which needs the separate onnxscript package and may pick its own opset.
+    legacy = {}
+    if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+        legacy["dynamo"] = False
     try:
         torch.onnx.export(
             model,
             dummy_input,
             output_path,
             export_params=True,
-            opset_version=13,
+            opset_version=ONNX_OPSET,
             do_constant_folding=True,
             input_names=["input"],
             output_names=["output"],
             dynamic_axes=None,  # Static shapes for device deployment
+            **legacy,
         )
     except Exception as e:
         if console:
