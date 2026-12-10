@@ -91,7 +91,8 @@ def _add_half_subcommands(parent_parser, *, func, action_label, extra_args):
             help=(
                 "Target profile to build for, naming a gateware project at "
                 "src/gateware/<profile>/ (e.g. via-devkit, nerv512u-devkit). "
-                "Required when the repo has more than one; may also be set via "
+                "When the repo has more than one and this is omitted, you are "
+                "asked to choose (pass it in scripts); may also be set via "
                 f"${gateware.PROFILE_ENV_VAR}."
             ),
         )
@@ -828,6 +829,7 @@ def _build_debs(
     # Resolve the target profile from the selected gateware project. A
     # single-project repo resolves to plain "src/gateware" and yields no
     # profile, which is what pre-multi-profile repos expect.
+    profile = profile or gateware.choose_gateware_profile(peripheral_dir, profile)
     try:
         project_subdir = gateware.resolve_gateware_project(peripheral_dir, profile)
     except gateware.GatewareProfileError as exc:
