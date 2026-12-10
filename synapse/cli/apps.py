@@ -1,5 +1,10 @@
 """CLI commands for managing Synapse applications."""
 
+import grpc
+from rich.console import Console
+from rich.prompt import Confirm
+
+import synapse as syn
 from synapse.cli.build import build_cmd
 from synapse.cli.deploy import deploy_cmd
 from synapse.cli.rpc import list_apps
@@ -56,3 +61,35 @@ def add_commands(subparsers):
         "list", help="List installed applications on the device"
     )
     list_parser.set_defaults(func=list_apps)
+
+    # uninstall subcommand
+    uninstall_parser = apps_subparsers.add_parser(
+        "uninstall", help="Uninstall an application from the device"
+    )
+    uninstall_parser.add_argument("name", help="App name, as shown by `apps list`")
+    uninstall_parser.add_argument(
+        "--yes", "-y", action="store_true", help="Do not ask before uninstalling"
+    )
+    uninstall_parser.set_defaults(func=uninstall_app)
+
+
+def uninstall_app(args):
+    console = Console()
+    if not args.yes and not Confirm.ask(
+        f"Uninstall [bold]{args.name}[/bold] from the device?", default=False
+    ):
+        console.print("Not uninstalling.")
+        return
+    device = syn.Device(args.uri, args.verbose, raise_rpc_errors=True)
+    try:
+        with console.status(f"Uninstalling {args.name}...", spinner="bouncingBall"):
+            response = device.uninstall_app(args.name)
+    except grpc.RpcError as e:
+        if e.code() != grpc.StatusCode.UNIMPLEMENTED:
+            raise
+        console.print(
+            "[bold red]This device's firmware can't uninstall apps. "
+            "Update the device firmware first.[/bold red]"
+        )
+        return False
+    console.print(f"[bold green]{response.message or 'Uninstalled ' + args.name}[/bold green]")
