@@ -426,3 +426,36 @@ def test_explicit_profile_builds_without_prompting(
         assert _driver_profiles(calls) == ["via-devkit"]
     if half in ("gateware", "both"):
         assert _gateware_projects(calls) == ["src/gateware/via-devkit"]
+
+
+# ---------------------------------------------------------------------------
+# Root project alongside per-profile projects: the root wins, no prompt
+# ---------------------------------------------------------------------------
+
+
+def test_no_prompt_when_root_project_exists_alongside_profiles(
+    gw, tmp_path, monkeypatch
+):
+    _make_repo(tmp_path, single=True, profiles=_PROFILES)
+    _set_terminal(monkeypatch, gw, stdin=True, stdout=True)
+    _capture_gw_console(monkeypatch, gw)
+    _forbid_prompt(monkeypatch)
+
+    assert gw.choose_gateware_profile(str(tmp_path), None, {}) is None
+
+
+@pytest.mark.parametrize("terminal", [True, False], ids=["tty", "no-tty"])
+def test_build_uses_root_project_when_it_exists_alongside_profiles(
+    peripherals, gw, tmp_path, monkeypatch, terminal
+):
+    _make_repo(tmp_path, single=True, profiles=_PROFILES)
+    calls = _install_build_stubs(peripherals, gw, monkeypatch, tmp_path)
+    _set_terminal(monkeypatch, gw, stdin=terminal, stdout=terminal)
+    _forbid_prompt(monkeypatch)
+
+    result = peripherals._build_debs(str(tmp_path), dict(_MANIFEST), "both")
+
+    assert result is not None
+    assert _gateware_projects(calls) == ["src/gateware"]
+    # The root project carries no profile, so the driver is built without one.
+    assert _driver_profiles(calls) == [None]

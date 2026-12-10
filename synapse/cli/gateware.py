@@ -175,6 +175,9 @@ def choose_gateware_profile(
     """
     if profile or env.get(PROFILE_ENV_VAR):
         return None
+    # resolve_gateware_project prefers a root project; asking would bypass it.
+    if (Path(peripheral_dir) / GATEWARE_ROOT_SUBDIR / "peripheral.yaml").is_file():
+        return None
     profiles = discover_gateware_profiles(peripheral_dir)
     if len(profiles) < 2 or not (sys.stdin.isatty() and _stdout_is_tty()):
         return None
