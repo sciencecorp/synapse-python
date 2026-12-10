@@ -21,6 +21,8 @@ from synapse.api.device_pb2 import (
 from synapse.api.app_pb2 import (
     ListAppsRequest,
     ListAppsResponse,
+    UninstallAppRequest,
+    UninstallAppResponse,
 )
 from synapse.client import auth, version_check
 from synapse.client.config import Config
@@ -223,6 +225,14 @@ class Device(object):
         try:
             response = self.rpc.ListApps(ListAppsRequest())
             return response
+        except grpc.RpcError as e:
+            self._handle_rpc_error(e)
+            return None
+
+    def uninstall_app(self, name: str) -> Optional[UninstallAppResponse]:
+        """Uninstall an app listed by list_apps(). The device refuses anything else."""
+        try:
+            return self.rpc.UninstallApp(UninstallAppRequest(name=name))
         except grpc.RpcError as e:
             self._handle_rpc_error(e)
             return None
