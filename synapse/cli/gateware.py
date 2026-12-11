@@ -162,6 +162,44 @@ def discover_gateware_profiles(peripheral_dir: str) -> list[str]:
     )
 
 
+def choose_gateware_profile(
+    peripheral_dir: str,
+    profile: str | None = None,
+    env: Mapping[str, str] = os.environ,
+) -> str | None:
+    """Ask which project to use when the repo has several and none was selected.
+
+    Returns the chosen profile, or None when there is nothing to ask (a
+    selection was made, or the repo has at most one project) or no terminal to
+    ask on, so a script still fails with resolve_gateware_project's error.
+    """
+    if profile or env.get(PROFILE_ENV_VAR):
+        return None
+    # resolve_gateware_project prefers a root project; asking would bypass it.
+    if (Path(peripheral_dir) / GATEWARE_ROOT_SUBDIR / "peripheral.yaml").is_file():
+        return None
+    profiles = discover_gateware_profiles(peripheral_dir)
+    if len(profiles) < 2 or not (sys.stdin.isatty() and _stdout_is_tty()):
+        return None
+    from rich.prompt import Prompt
+
+    console.print("This repo has more than one gateware project:")
+    for number, name in enumerate(profiles, start=1):
+        console.print(f"  {number}. {name}")
+    numbers = [str(number) for number in range(1, len(profiles) + 1)]
+    answer = Prompt.ask(
+        "Select a project (number or name)",
+        choices=numbers + profiles,
+        show_choices=False,
+        console=console,
+    )
+    chosen = profiles[int(answer) - 1] if answer in numbers else answer
+    console.print(
+        f"Next time, pass [bold]--profile {chosen}[/bold] to skip this question."
+    )
+    return chosen
+
+
 def resolve_gateware_project(
     peripheral_dir: str,
     profile: str | None = None,
