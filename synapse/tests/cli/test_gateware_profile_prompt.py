@@ -459,3 +459,74 @@ def test_build_uses_root_project_when_it_exists_alongside_profiles(
     assert _gateware_projects(calls) == ["src/gateware"]
     # The root project carries no profile, so the driver is built without one.
     assert _driver_profiles(calls) == [None]
+
+
+# ---------------------------------------------------------------------------
+# "both": gateware first (the driver's configure reads its summary), driver
+# deb first in the result (deploy streams them in that order)
+# ---------------------------------------------------------------------------
+
+
+def _record_build_order(peripherals, gw, monkeypatch, tmp_path, *, gateware_ok=True):
+    _make_repo(tmp_path, profiles=_PROFILES)
+    calls = _install_build_stubs(peripherals, gw, monkeypatch, tmp_path)
+    _set_terminal(monkeypatch, gw, stdin=True, stdout=True)
+    _forbid_prompt(monkeypatch)
+    order = []
+    build_so, run_gateware_build = (
+        peripherals.build_peripheral_so,
+        gw.run_gateware_build,
+    )
+
+    def so(*args, **kwargs):
+        order.append("driver")
+        return build_so(*args, **kwargs)
+
+    def gateware(*args, **kwargs):
+        order.append("gateware")
+        return run_gateware_build(*args, **kwargs) if gateware_ok else None
+
+    monkeypatch.setattr(peripherals, "build_peripheral_so", so)
+    monkeypatch.setattr(gw, "run_gateware_build", gateware)
+    return calls, order
+
+
+def test_both_builds_gateware_before_driver(peripherals, gw, tmp_path, monkeypatch):
+    _, order = _record_build_order(peripherals, gw, monkeypatch, tmp_path)
+
+    result = peripherals._build_debs(
+        str(tmp_path), dict(_MANIFEST), "both", profile="via-devkit"
+    )
+
+    assert result is not None
+    assert order == ["gateware", "driver"]
+
+
+def test_both_returns_driver_deb_then_gateware_deb(
+    peripherals, gw, tmp_path, monkeypatch
+):
+    _record_build_order(peripherals, gw, monkeypatch, tmp_path)
+
+    def build(half):
+        return peripherals._build_debs(
+            str(tmp_path), dict(_MANIFEST), half, profile="via-devkit"
+        )
+
+    driver, gateware, both = build("driver"), build("gateware"), build("both")
+
+    assert driver and gateware
+    assert list(both) == [*driver, *gateware]
+
+
+def test_both_skips_driver_when_gateware_fails(peripherals, gw, tmp_path, monkeypatch):
+    calls, order = _record_build_order(
+        peripherals, gw, monkeypatch, tmp_path, gateware_ok=False
+    )
+
+    result = peripherals._build_debs(
+        str(tmp_path), dict(_MANIFEST), "both", profile="via-devkit"
+    )
+
+    assert result is None
+    assert order == ["gateware"]
+    assert calls["so"] == []

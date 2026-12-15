@@ -812,8 +812,9 @@ def _build_debs(
 ) -> Optional[list]:
     """Build the requested halves; return built .deb paths or None on failure.
 
-    Driver deb first, then the -gateware deb — deploy streams them in this
-    order so the plugin lands before its gateware shows up as flashable.
+    Builds the gateware half before the driver half, but returns the driver
+    deb first, then the -gateware deb — deploy streams them in this order so
+    the plugin lands before its gateware shows up as flashable.
 
     The gateware project is resolved once, up front, even for a driver-only
     build: the driver's compiled-in profile has to agree with the gateware it
@@ -857,26 +858,8 @@ def _build_debs(
             return None
         _clean_gateware_tree(peripheral_dir, gateware_image_tag, project_subdir)
 
-    if do_driver:
-        so_filename = _expected_so_filename(manifest)
-        if not build_peripheral_so(
-            peripheral_dir,
-            plugin_name,
-            so_filename,
-            clean=clean,
-            profile=resolved_profile,
-        ):
-            return None
-        so_path = os.path.join(peripheral_dir, "build/aarch64", so_filename)
-        if not build_peripheral_deb(
-            peripheral_dir, manifest, so_path=so_path, version=version
-        ):
-            return None
-        deb = find_deb_package(dist_dir, f"{plugin_name}_{version}")
-        if deb is None:
-            return None
-        debs.append(deb)
-
+    # Gateware first: the driver's CMake configure reads the bitstream's
+    # .summary.json (scifi_axon_gateware_limits), so it fails on a fresh clone.
     if do_gateware:
         bit_path = _run_gateware_half(peripheral_dir, project_subdir)
         if bit_path is None:
@@ -901,6 +884,26 @@ def _build_debs(
         if deb is None:
             return None
         debs.append(deb)
+
+    if do_driver:
+        so_filename = _expected_so_filename(manifest)
+        if not build_peripheral_so(
+            peripheral_dir,
+            plugin_name,
+            so_filename,
+            clean=clean,
+            profile=resolved_profile,
+        ):
+            return None
+        so_path = os.path.join(peripheral_dir, "build/aarch64", so_filename)
+        if not build_peripheral_deb(
+            peripheral_dir, manifest, so_path=so_path, version=version
+        ):
+            return None
+        deb = find_deb_package(dist_dir, f"{plugin_name}_{version}")
+        if deb is None:
+            return None
+        debs.insert(0, deb)
 
     return debs
 
