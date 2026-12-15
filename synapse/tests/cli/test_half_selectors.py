@@ -169,7 +169,14 @@ def _install_common_stubs(peripherals, monkeypatch, tmp_path, *, fake_bit=None):
             bit = str(path)
         stem, _ = os.path.splitext(bit)
         with open(f"{stem}.summary.json", "w", encoding="utf-8") as fh:
-            json.dump({"usb_pid": "0x0004", "target_profile": "via-devkit", "project": {"name": "gateware", "git_sha": "e6890a3"}}, fh)
+            json.dump(
+                {
+                    "usb_pid": "0x0004",
+                    "target_profile": "via-devkit",
+                    "project": {"name": "gateware", "git_sha": "e6890a3"},
+                },
+                fh,
+            )
         return bit
 
     def fake_subprocess_run(argv, *args, **kwargs):
@@ -787,10 +794,11 @@ def test_case_M_both_emits_driver_deb_and_gateware_deb(
     peripherals.build_cmd(_build_args(pd, half="both"))
 
     assert len(staging_dirs) == 2, (
-        f"one staging dir per deb (driver, then gateware); got {staging_dirs!r}"
+        f"one staging dir per deb (gateware, then driver); got {staging_dirs!r}"
     )
-    driver_files = _captured_staging_files(staging_dirs[0])
-    gateware_files = _captured_staging_files(staging_dirs[1])
+    # Gateware packs first: the driver's configure reads its build summary.
+    gateware_files = _captured_staging_files(staging_dirs[0])
+    driver_files = _captured_staging_files(staging_dirs[1])
 
     assert any(
         f.endswith(os.path.join("usr/lib/scifi/plugins", "intan_rhd2132.so"))
@@ -812,7 +820,9 @@ def test_case_M_both_emits_driver_deb_and_gateware_deb(
     )
     assert any(
         f.endswith(
-            os.path.join("opt/scifi/bitstreams/custom", "via-devkit_gateware.manifest.json")
+            os.path.join(
+                "opt/scifi/bitstreams/custom", "via-devkit_gateware.manifest.json"
+            )
         )
         for f in gateware_files
     ), f"gateware deb stages the manifest fragment; got: {gateware_files!r}"
@@ -824,9 +834,9 @@ def test_case_M_both_emits_driver_deb_and_gateware_deb(
     fpm_names = []
     for c in calls:
         if "fpm" in c:
-            fpm_argv = c[c.index("fpm"):]
+            fpm_argv = c[c.index("fpm") :]
             fpm_names.append(fpm_argv[fpm_argv.index("-n") + 1])
-    assert fpm_names == ["intan_rhd2132", "axon-gateware-via-devkit-gateware"]
+    assert fpm_names == ["axon-gateware-via-devkit-gateware", "intan_rhd2132"]
 
 
 def test_case_N_driver_deb_fpm_input_excludes_postinstall(
@@ -899,7 +909,11 @@ def test_case_O_gateware_only_build_emits_only_gateware_deb(
     with open(
         os.path.join(
             staging_dirs[0],
-            "opt", "scifi", "bitstreams", "custom", "via-devkit_gateware.manifest.json",
+            "opt",
+            "scifi",
+            "bitstreams",
+            "custom",
+            "via-devkit_gateware.manifest.json",
         ),
         "r",
         encoding="utf-8",
@@ -991,5 +1005,3 @@ def test_case_R_gateware_build_aborts_without_usb_pid(
     )
     out = capsys.readouterr().out.lower()
     assert "summary" in out
-
-
