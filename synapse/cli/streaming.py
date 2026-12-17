@@ -17,6 +17,7 @@ from synapse.api.node_pb2 import NodeType
 from synapse.client.taps import Tap
 from synapse.cli.errors import print_error
 from synapse.utils.proto import load_device_config
+from synapse.utils.sequence import SequenceTracker
 from synapse.utils.electrode_ids import (
     GPIO_CHANNEL_ID_OFFSET,
     ElectrodeRowIds,
@@ -33,8 +34,7 @@ class StreamMonitor:
         self.message_count = 0
         self.last_update = time.time()
         self.last_count = 0
-        self.last_sequence = 0
-        self.total_dropped = 0
+        self.sequence = SequenceTracker()  # Missing sequence numbers in the stream
         self.queue_overflow_drops = 0  # Track frames dropped due to queue being full
         self.queue = queue.Queue(maxsize=10000)
         self.stop_event = threading.Event()
@@ -46,8 +46,7 @@ class StreamMonitor:
         self.last_update = self.start_time
         self.message_count = 0
         self.last_count = 0
-        self.last_sequence = 0
-        self.total_dropped = 0
+        self.sequence.reset()
         self.queue_overflow_drops = 0
         self.stop_event.clear()
         self.monitor_thread = threading.Thread(target=self._monitor_loop)
@@ -59,8 +58,19 @@ class StreamMonitor:
         if self.monitor_thread:
             self.monitor_thread.join()
 
+    @property
+    def last_sequence(self) -> int:
+        return self.sequence.last_sequence or 0
+
+    @property
+    def total_dropped(self) -> int:
+        return self.sequence.dropped
+
     def put(self, frame: BroadbandFrame):
         """Add frame to monitoring queue (non-blocking)"""
+        # Track the sequence before queueing, so a frame that doesn't fit in the
+        # queue isn't later counted as dropped by the stream as well
+        self.sequence.update(frame.sequence_number)
         try:
             self.queue.put(frame, block=False)
         except queue.Full:
@@ -70,12 +80,13 @@ class StreamMonitor:
     def put_batch(self, frames: list):
         """Add multiple frames to monitoring queue efficiently (non-blocking)"""
         for frame in frames:
+            self.sequence.update(frame.sequence_number)
+        for i, frame in enumerate(frames):
             try:
                 self.queue.put(frame, block=False)
             except queue.Full:
-                # Drop frame if queue is full to prevent blocking
-                # Only break if queue is full to avoid flooding
-                self.queue_overflow_drops += 1
+                # Drop the rest of the batch if the queue is full to avoid flooding
+                self.queue_overflow_drops += len(frames) - i
                 break
 
     def _monitor_loop(self):
@@ -90,13 +101,6 @@ class StreamMonitor:
     def _update_stats(self, frame: BroadbandFrame):
         """Update statistics from frame"""
         self.message_count += 1
-
-        # Check for dropped packets
-        if self.last_sequence != 0:
-            expected_sequence = self.last_sequence + 1
-            if frame.sequence_number != expected_sequence:
-                self.total_dropped += frame.sequence_number - expected_sequence
-        self.last_sequence = frame.sequence_number
 
     def get_current_stats(self) -> dict:
         """Get current statistics as dictionary"""
@@ -156,8 +160,7 @@ class BroadbandFrameWriter:
         self.samples_queued = 0  # Samples successfully added to queue
         self.frames_written = 0  # Frames actually written to disk
         self.samples_written = 0  # Samples actually written to disk
-        self.last_sequence = 0
-        self.dropped_frames = 0  # Missing sequence numbers in stream
+        self.sequence = SequenceTracker()  # Missing sequence numbers in stream
         self.queue_overflow_drops = 0  # Frames dropped due to queue being full
         self.write_errors = 0  # Count of write errors
         self.last_write_error = None  # Last write error message
@@ -306,22 +309,28 @@ class BroadbandFrameWriter:
             self.writer_thread.join()
         self.file.close()
 
+    @property
+    def last_sequence(self) -> int:
+        return self.sequence.last_sequence or 0
+
+    @property
+    def dropped_frames(self) -> int:
+        return self.sequence.dropped
+
     def put(self, frame: BroadbandFrame):
         """Add frame to write queue (non-blocking)"""
-        # Try to put in queue first, drop if full (non-blocking)
+        # Check for dropped frames in the data stream (not queue drops). Every
+        # received frame is tracked, including ones the queue has no room for,
+        # so a queue drop doesn't also show up as a gap in the stream.
+        self.sequence.update(frame.sequence_number)
+
+        # Try to put in queue, drop if full (non-blocking)
         try:
             self.data_queue.put(frame, block=False)
 
             # Only update stats for frames that actually made it into the queue
             self.frames_queued += 1
             self.samples_queued += len(frame.frame_data)
-
-            # Check for dropped frames in the data stream (not queue drops)
-            if self.last_sequence != 0:
-                expected_sequence = self.last_sequence + 1
-                if frame.sequence_number != expected_sequence:
-                    self.dropped_frames += frame.sequence_number - expected_sequence
-            self.last_sequence = frame.sequence_number
 
         except queue.Full:
             # Queue is full, drop this frame to prevent blocking the reader
