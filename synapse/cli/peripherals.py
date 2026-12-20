@@ -17,12 +17,14 @@ Build and deploy mirror `synapsectl apps`:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -430,12 +432,154 @@ def _run_fpm(
     return True
 
 
+PROFILE_DEB_FIELD = "X-Axon-Profile"
+
+
+def _inspect_deb_profile(deb_path: str) -> tuple[str, Optional[str]]:
+    """Inspect ``X-Axon-Profile`` in a ``.deb`` package.
+
+    Returns ``("present", value)``, ``("absent", None)`` when a valid Debian
+    control file was read and did not declare the field, or
+    ``("unreadable", reason)`` when the archive could not be verified (e.g.
+    corrupt file, truncated member, or ``control.tar.zst`` without ``dpkg-deb``).
+    """
+    try:
+        file_size = os.path.getsize(deb_path)
+        with open(deb_path, "rb") as fp:
+            if fp.read(8) != b"!<arch>\n":
+                return ("unreadable", "not a Debian ar archive")
+            while True:
+                hdr = fp.read(60)
+                if len(hdr) == 0:
+                    return ("unreadable", "missing control.tar member")
+                if len(hdr) < 60:
+                    return ("unreadable", "truncated ar header")
+                name = hdr[:16].decode("ascii", errors="replace").strip().rstrip("/")
+                size = int(hdr[48:58].decode("ascii").strip())
+                if size < 0:
+                    return ("unreadable", "negative ar member size")
+                if fp.tell() + size > file_size:
+                    return ("unreadable", f"truncated ar member '{name}'")
+                if not name.startswith("control.tar"):
+                    fp.seek(size + (size % 2), os.SEEK_CUR)
+                    continue
+                if name.endswith(".zst"):
+                    break
+                data = fp.read(size)
+                if len(data) != size:
+                    return ("unreadable", f"truncated ar member '{name}'")
+                with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
+                    for member in tf:
+                        if member.name.lstrip("./") == "control":
+                            if not member.isfile():
+                                return (
+                                    "unreadable",
+                                    "control entry is not a regular file",
+                                )
+                            extracted = tf.extractfile(member)
+                            if extracted is None:
+                                return (
+                                    "unreadable",
+                                    "control entry could not be extracted",
+                                )
+                            return _parse_control_profile(
+                                extracted.read().decode("utf-8", errors="replace"),
+                                PROFILE_DEB_FIELD,
+                            )
+                return ("unreadable", "control file missing from control archive")
+    except (OSError, ValueError, EOFError, KeyError, tarfile.TarError) as exc:
+        return ("unreadable", str(exc))
+
+    # Fallback for zstd-compressed control.tar.zst when dpkg-deb is installed.
+    try:
+        res = subprocess.run(
+            ["dpkg-deb", "-f", deb_path],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if res.returncode == 0:
+            return _parse_control_profile(res.stdout, PROFILE_DEB_FIELD)
+        return ("unreadable", res.stderr.strip() or f"dpkg-deb exited {res.returncode}")
+    except OSError:
+        return (
+            "unreadable",
+            "control.tar.zst requires dpkg-deb to verify profile metadata",
+        )
+
+
+def read_deb_profile(deb_path: str) -> Optional[str]:
+    """Read the ``X-Axon-Profile`` control field from a ``.deb`` package.
+
+    Returns the profile string when present, or ``None`` if absent or unreadable.
+    """
+    status, val = _inspect_deb_profile(deb_path)
+    return val if status == "present" else None
+
+
+def _parse_control_profile(
+    control_text: str, field_name: str
+) -> tuple[str, Optional[str]]:
+    """Classify a Debian control stanza's profile field as present/absent/unreadable."""
+    target = field_name.lower()
+    has_header = False
+    in_stanza_field = False
+    in_target_field = False
+    matches: list[str] = []
+    for line in control_text.splitlines():
+        if not line.strip():
+            in_stanza_field = False
+            in_target_field = False
+            continue
+        if line[0] in (" ", "\t"):
+            if not in_stanza_field:
+                return (
+                    "unreadable",
+                    "malformed continuation line in Debian control file",
+                )
+            if in_target_field:
+                return ("unreadable", f"multi-line {field_name} field in control file")
+            continue
+        if ":" not in line:
+            return ("unreadable", "malformed line in Debian control file")
+        key, value = line.split(":", 1)
+        if (
+            not key
+            or not key.isascii()
+            or not key[0].isalnum()
+            or any(not (ch.isalnum() or ch == "-") for ch in key)
+        ):
+            return (
+                "unreadable",
+                f"malformed field name {key!r} in Debian control file",
+            )
+        has_header = True
+        in_stanza_field = True
+        if key.lower() == target:
+            in_target_field = True
+            matches.append(value.strip())
+        else:
+            in_target_field = False
+    if not has_header:
+        return ("unreadable", "empty or malformed Debian control file")
+    if not matches:
+        return ("absent", None)
+    if len(matches) > 1:
+        return ("unreadable", f"duplicate {field_name} fields in control file")
+    if not matches[0]:
+        return ("unreadable", f"empty {field_name} field in control file")
+    return ("present", matches[0])
+
+
 def build_peripheral_deb(
     peripheral_dir: str,
     manifest: dict,
     *,
     so_path: str,
     version: str = "0.1.0",
+    profile: Optional[str] = None,
 ) -> bool:
     """Stage the driver .so + SDK runtime, then run fpm to produce a .deb.
 
@@ -583,11 +727,13 @@ def build_peripheral_deb(
         SECTION_LABEL,
         "--after-install",
         "/pkg/postinstall.sh",
-        # Input is "usr" (not ".") so postinstall.sh is NOT packaged as a
-        # payload file — the -gateware deb installs alongside this one,
-        # and two packages shipping /postinstall.sh would dpkg-conflict.
-        "usr",
     ]
+    if profile:
+        fpm_args.extend(["--deb-field", f"{PROFILE_DEB_FIELD}: {profile}"])
+    # Input is "usr" (not ".") so postinstall.sh is NOT packaged as a
+    # payload file — the -gateware deb installs alongside this one,
+    # and two packages shipping /postinstall.sh would dpkg-conflict.
+    fpm_args.append("usr")
 
     console.print(
         f"[yellow]Packaging plugin .deb (Docker image: {FPM_IMAGE}) ...[/yellow]"
@@ -622,6 +768,7 @@ def build_gateware_deb(
     bitstream_name: Optional[str] = None,
     git_hash: Optional[str] = None,
     version: str = "0.1.0",
+    profile: Optional[str] = None,
 ) -> bool:
     """Stage the custom bitstream + manifest fragment, then fpm a .deb.
 
@@ -721,8 +868,10 @@ def build_gateware_deb(
         BITSTREAMS_PACKAGE,
         "--after-install",
         "/pkg/postinstall.sh",
-        "opt",
     ]
+    if profile:
+        fpm_args.extend(["--deb-field", f"{PROFILE_DEB_FIELD}: {profile}"])
+    fpm_args.append("opt")
 
     console.print(
         f"[yellow]Packaging gateware .deb (Docker image: {FPM_IMAGE}) ...[/yellow]"
@@ -876,6 +1025,7 @@ def _build_debs(
             version=version,
             bitstream_name=identifier,
             git_hash=gateware.read_git_sha(bit_path),
+            profile=resolved_profile,
         ):
             return None
         deb = find_deb_package(
@@ -897,7 +1047,11 @@ def _build_debs(
             return None
         so_path = os.path.join(peripheral_dir, "build/aarch64", so_filename)
         if not build_peripheral_deb(
-            peripheral_dir, manifest, so_path=so_path, version=version
+            peripheral_dir,
+            manifest,
+            so_path=so_path,
+            version=version,
+            profile=resolved_profile,
         ):
             return None
         deb = find_deb_package(dist_dir, f"{plugin_name}_{version}")
@@ -986,6 +1140,33 @@ def deploy_cmd(args) -> Optional[bool]:
         console.print(
             f"[bold]Deploying pre-built plugin:[/bold] [yellow]{os.path.basename(deb_packages[0])}[/yellow]"
         )
+        profile_status, deb_profile = _inspect_deb_profile(deb_packages[0])
+        requested_profile = getattr(args, "profile", None)
+        if requested_profile:
+            if profile_status == "unreadable":
+                console.print(
+                    f"[bold red]Error:[/bold red] Cannot verify {PROFILE_DEB_FIELD} "
+                    f"for {os.path.basename(deb_packages[0])} against "
+                    f"--profile '{requested_profile}': {deb_profile}."
+                )
+                return False
+            if profile_status == "absent":
+                console.print(
+                    f"[yellow]Warning:[/yellow] {os.path.basename(deb_packages[0])} "
+                    f"has no {PROFILE_DEB_FIELD} metadata; cannot verify it matches "
+                    f"--profile {requested_profile}."
+                )
+            elif deb_profile != requested_profile:
+                console.print(
+                    f"[bold red]Error:[/bold red] Package {os.path.basename(deb_packages[0])} "
+                    f"was built for profile '{deb_profile}', which does not match "
+                    f"--profile '{requested_profile}'."
+                )
+                return False
+        elif profile_status == "present" and deb_profile:
+            console.print(
+                f"[bold]Package profile:[/bold] [yellow]{deb_profile}[/yellow]"
+            )
     else:
         if not ensure_docker():
             return False
